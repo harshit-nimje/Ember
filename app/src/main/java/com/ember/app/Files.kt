@@ -3,6 +3,7 @@ package com.ember.app
 import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -37,6 +38,9 @@ object Files {
         val cr = ctx.contentResolver
         var name = "file"
         var size = -1L
+        // A queue can outlive the screen it was picked on. Ask to keep read access; providers that don't offer
+        // it throw, which is fine: the grant just lasts as long as it already would.
+        runCatching { cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         try {
             cr.query(uri, null, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
@@ -65,7 +69,6 @@ object Files {
         return try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val from = src.asUri() ?: return null
-                val input: InputStream = cr.openInputStream(from) ?: return null
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, meta.name)
                     put(MediaStore.Downloads.MIME_TYPE, meta.mime)
@@ -73,9 +76,21 @@ object Files {
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val to = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-                input.use { ins ->
-                    cr.openOutputStream(to)?.use { ins.copyTo(it, BUFFER) } ?: return null
+                val copied = try {
+                    val input: InputStream? = cr.openInputStream(from)
+                    val output = cr.openOutputStream(to)
+                    if (input == null || output == null) {
+                        input?.close(); output?.close()
+                        false
+                    } else {
+                        input.use { i -> output.use { o -> i.copyTo(o, BUFFER) } }
+                        true
+                    }
+                } catch (e: Exception) {
+                    false
                 }
+                // A copy that failed must not leave a hidden half-written row behind, taking up space.
+                if (!copied) { runCatching { cr.delete(to, null, null) }; return null }
                 cr.update(to, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
                 runCatching { cr.delete(from, null, null) }   // Nearby's temporary copy
                 to

@@ -295,6 +295,9 @@ class Courier(context: Context, private val out: Out) {
                 } else {
                     meta = m
                     out.meta(m, s.index, s.count, s.bytes)
+                    // A small file can finish before its own name arrives: the bytes were already whole and
+                    // waiting for this, so finish it now instead of waiting for an update that never comes.
+                    tryFinish()
                 }
             }
         }

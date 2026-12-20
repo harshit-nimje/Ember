@@ -15,13 +15,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-
-/**
- * Which side of the tap this phone is on. Nothing is chosen for you: the app opens neutral, and you move the orb
- * up to send or pull it down to receive. The orb's height *is* the mode, so there is nothing to read and believe.
- */
-enum class Mode { NEUTRAL, RECEIVE, SEND }
 
 /** What the page is showing. One at a time; the screen is a function of this. */
 sealed interface Phase {
@@ -128,6 +124,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
      * gives up on its own; pulling the orb down is how you cancel, whether or not bytes are moving.
      */
     fun setMode(m: Mode) {
+        // While bytes move, only a real pull to the other side cancels. Before this, any drag that ended
+        // anywhere cancelled the transfer, and a send cancel also emptied the queue: a brushed screen lost both.
+        if (!Orb.counts(mode, m, busy())) return
         if (busy()) cancelTransfer()
         // Leaving send mode is a cancel, and a cancel leaves nothing behind: the next send starts clean.
         val cancelledSend = mode == Mode.SEND && m != Mode.SEND
@@ -186,7 +185,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         if (!access) { pending = pending + uris; return }
         if (busy()) return
         val app = getApplication<Application>()
-        val fresh = uris.mapNotNull { Files.describe(app, it) }
+        val wanted = uris.distinct().filter { u -> files.none { it.uri == u } }
+        if (wanted.isEmpty()) { say("Already on the list."); return }
+        val fresh = wanted.mapNotNull { Files.describe(app, it) }
         if (fresh.isEmpty()) { say("Can't read that one."); return }
         files = files + fresh
         mode = Mode.SEND
@@ -214,7 +215,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         val send = _phase.value as? Phase.Send ?: return
         if (send.files.isEmpty()) return
         val h = Apdu.read(reply)
-        if (h == null) { sad("The other phone isn't open on Ember."); return }
+        // "Not found" means Ember answered but isn't armed: it is neutral, or sending too. Say what to do.
+        if (h == null) { sad("The other phone isn't listening. Pull its orb down."); return }
         _phase.value = Phase.Linking(true, send.files)
         startTimeout()
         courier.touched(h)
@@ -307,9 +309,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         if (index == 0) {
             meter.reset()
             startedAt = SystemClock.elapsedRealtime()
-            doneBefore = 0L
             total = files.sumOf { it.meta.size }
         }
+        // The receiver adds each file's size as it lands; the sender never did, so file 2's progress used to
+        // start again from zero. Every file starts where the ones before it ended.
+        doneBefore = Batch.before(files.map { it.meta.size }, index)
         _phase.value = Phase.Moving(true, index, count, name, doneBefore, total, meter.bytesPerSec)
     }
 
@@ -327,36 +331,45 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     override fun progress(index: Int, done: Long, total: Long) {
         val p = _phase.value as? Phase.Moving ?: return
-        meter.sample(SystemClock.elapsedRealtime(), done)
+        // Cumulative across the batch: per-file counts restart at zero, which read as a negative speed.
+        meter.sample(SystemClock.elapsedRealtime(), doneBefore + done)
         _phase.value = p.copy(done = doneBefore + done, speed = meter.bytesPerSec)
     }
 
     override fun received(file: Payload.File, m: Meta, index: Int, bytes: Long) {
         doneBefore += m.size
-        viewModelScope.launch {
-            // The file is whole on this phone already; this copy puts it where the person can find it.
-            val uri = withContext(Dispatchers.IO) { Files.save(getApplication<Application>(), file, m) }
-            // The orb may have been pulled down while this file was being saved: then this is no longer a
-            // transfer, and the page must not be replaced by a result nobody asked for.
-            if (_phase.value !is Phase.Moving) return@launch
-            val count = (_phase.value as? Phase.Moving)?.count ?: (index + 1)
-            val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
-            if (uri == null) {
-                failedAttempt("Couldn't save ${m.name}.")
-            } else if (index + 1 >= count) {
-                _phase.value = Phase.Done(
-                    sending = false,
-                    count = count,
-                    name = if (count == 1) m.name else "$count files",
-                    bytes = if (total > 0) total else doneBefore,
-                    seconds = secs,
-                    where = if (count == 1) uri else null,
-                    mime = m.mime,
-                )
-                courier.stop()          // everything is on this phone; nothing more to listen for
-            } else {
-                _phase.value = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec)
-            }
+        // One at a time and in arrival order (the lock is fair). Saves used to race: a quick last file could
+        // declare the batch done before the file ahead of it had finished saving, hiding a failed save, and a
+        // slow earlier save could wind the page back to a file that was already over.
+        viewModelScope.launch { saves.withLock { finishFile(file, m, index) } }
+    }
+
+    private val saves = Mutex()
+
+    private suspend fun finishFile(file: Payload.File, m: Meta, index: Int) {
+        // The file is whole on this phone already; this copy puts it where the person can find it.
+        val uri = withContext(Dispatchers.IO) { Files.save(getApplication<Application>(), file, m) }
+        // The orb may have been pulled across while this file was being saved: then this is no longer a
+        // transfer, and the page must not be replaced by a result nobody asked for.
+        val now = _phase.value as? Phase.Moving ?: return
+        val count = now.count
+        val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
+        if (uri == null) {
+            failedAttempt("Couldn't save ${m.name}.")
+        } else if (index + 1 >= count) {
+            _phase.value = Phase.Done(
+                sending = false,
+                count = count,
+                name = if (count == 1) m.name else "$count files",
+                bytes = if (total > 0) total else doneBefore,
+                seconds = secs,
+                where = if (count == 1) uri else null,
+                mime = m.mime,
+            )
+            courier.stop()          // everything is on this phone; nothing more to listen for
+        } else if (now.index <= index) {
+            // Only ever move forward: the next file may already be on screen.
+            _phase.value = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec)
         }
     }
 

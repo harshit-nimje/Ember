@@ -14,6 +14,12 @@ import kotlin.math.sqrt
  * may send you a file are covered by unit tests that run anywhere (PureTest).
  */
 
+/**
+ * Which side of the tap this phone is on. Nothing is chosen for you: the app opens neutral, and you move the orb
+ * up to send or pull it down to receive. The orb's height *is* the mode, so there is nothing to read and believe.
+ */
+enum class Mode { NEUTRAL, RECEIVE, SEND }
+
 fun bytesOf(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
 
 fun ByteArray.hex(): String = joinToString("") { "%02x".format(it.toInt() and 0xFF) }
@@ -172,7 +178,9 @@ class SpeedMeter(private val alpha: Double = 0.25) {
     fun reset() { lastT = -1L; lastB = 0L; bytesPerSec = 0.0 }
 
     fun sample(nowMs: Long, bytes: Long) {
-        if (lastT < 0) { lastT = nowMs; lastB = bytes; return }
+        // The first sample, or a count that went backwards (a new file restarting at zero): take a fresh
+        // baseline instead of measuring a negative speed.
+        if (lastT < 0 || bytes < lastB) { lastT = nowMs; lastB = bytes; return }
         val dt = nowMs - lastT
         if (dt < 150) return
         val inst = (bytes - lastB) * 1000.0 / dt
@@ -201,6 +209,42 @@ object Progress {
     fun step(percent: Int): Int = (percent / 10).coerceIn(0, 10)
 }
 
+/** Where a file sits inside a batch. Progress, speed and the bead are all measured across the whole batch. */
+object Batch {
+    /** Bytes of every file before [index]: where that file's own progress starts in the batch's total. */
+    fun before(sizes: List<Long>, index: Int): Long = sizes.take(index.coerceIn(0, sizes.size)).sum()
+}
+
+/** Seconds left at the current speed. */
+object Eta {
+    /** Null while there is no honest answer: nothing measured yet, nothing left, or no size to measure against. */
+    fun seconds(done: Long, total: Long, bytesPerSec: Double): Double? {
+        if (total <= 0 || done >= total || bytesPerSec < 1.0) return null
+        return (total - done) / bytesPerSec
+    }
+}
+
+/**
+ * What letting go of the orb means. The orb is the only control, so a stray touch must never be able to do
+ * something that cannot be undone.
+ */
+object Orb {
+    /** Where a released orb lands: past half the travel up is send, past half down is receive, else neither. */
+    fun landing(y: Float, stop: Float): Mode = when {
+        y < -stop * .5f -> Mode.SEND
+        y > stop * .5f -> Mode.RECEIVE
+        else -> Mode.NEUTRAL
+    }
+
+    /**
+     * Whether letting go at [landing] changes anything. At rest every landing counts. While bytes move, only a
+     * real pull to the *other* side cancels (sender pulls down, receiver pushes up). A brush, a wobble or a
+     * drag that ends where it started must not throw away a transfer and the queue behind it.
+     */
+    fun counts(current: Mode, landing: Mode, busy: Boolean): Boolean =
+        !busy || (landing != Mode.NEUTRAL && landing != current)
+}
+
 object Fmt {
     fun size(bytes: Long): String = when {
         bytes < 1_000_000L -> String.format(Locale.US, "%d KB", maxOf(1L, (bytes + 500) / 1000))
@@ -212,6 +256,25 @@ object Fmt {
 
     fun seconds(s: Double): String =
         if (s < 10) String.format(Locale.US, "%.1f s", s) else String.format(Locale.US, "%.0f s", s)
+
+    /** "12 s left" or "3 min left". Never "0 s left". */
+    fun remaining(s: Double): String =
+        if (s < 60) "${s.roundToInt().coerceAtLeast(1)} s left" else "${(s / 60).roundToInt()} min left"
+
+    /** The small line under the percentage while bytes move: which file, how fast, how long. */
+    fun status(index: Int, count: Int, bytesPerSec: Double, left: Double?): String {
+        val parts = ArrayList<String>()
+        if (count > 1) parts.add("${index + 1} of $count")
+        if (bytesPerSec > 0) parts.add(speed(bytesPerSec) + " MB/s")
+        if (left != null) parts.add(remaining(left))
+        return if (parts.isEmpty()) "·" else parts.joinToString("  ·  ")
+    }
+
+    /** The line on the result page: how much, how long, and the speed it really averaged. */
+    fun summary(bytes: Long, seconds: Double): String {
+        val s = size(bytes) + "  ·  " + seconds(seconds)
+        return if (seconds >= 0.5 && bytes > 0) s + "  ·  " + speed(bytes / seconds) + " MB/s" else s
+    }
 }
 
 /**

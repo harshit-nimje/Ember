@@ -71,11 +71,17 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    /** "Share → Ember" from another app. */
+    /** "Share → Ember" from another app: one file, or several at once (Gallery and Files share many). */
     private fun takeShare(i: Intent?) {
-        if (i?.action != Intent.ACTION_SEND) return
-        val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java) ?: return
-        vm.add(listOf(uri))
+        val intent = i ?: return
+        val uris: List<Uri> = when (intent.action) {
+            Intent.ACTION_SEND ->
+                listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            Intent.ACTION_SEND_MULTIPLE ->
+                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else -> emptyList()
+        }
+        if (uris.isNotEmpty()) vm.add(uris)
     }
 
     // ---- the sending half of the tap -------------------------------------------------------------------

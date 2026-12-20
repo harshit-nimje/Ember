@@ -258,3 +258,116 @@ class SlotTest {
         assertEquals(0L, Slot.decode("B0/1/-5".toByteArray())!!.bytes)
     }
 }
+
+/** The speed meter is fed bytes across the whole batch, and must survive a count that goes backwards. */
+class MeterAcrossFilesTest {
+    @Test fun aCountThatGoesBackwardsNeverMakesANegativeSpeed() {
+        val s = SpeedMeter()
+        var t = 0L
+        s.sample(t, 0)
+        t += 200; s.sample(t, 2_000_000)
+        t += 200; s.sample(t, 4_000_000)
+        val before = s.bytesPerSec
+        t += 200; s.sample(t, 0)                 // a new file restarts at zero
+        assertEquals(before, s.bytesPerSec, 0.0) // nothing measured, nothing changed
+        t += 200; s.sample(t, 2_000_000)         // and it carries on from the new baseline
+        assertTrue(s.bytesPerSec > 0.0)
+    }
+
+    @Test fun cumulativeBytesKeepTheSpeedSteadyAcrossAFileBoundary() {
+        val s = SpeedMeter()
+        var t = 0L
+        var b = 0L
+        s.sample(t, b)
+        repeat(40) { t += 200; b += 1_000_000; s.sample(t, b) }   // 5 MB/s, one file's worth then the next's
+        assertEquals(5_000_000.0, s.bytesPerSec, 50_000.0)
+    }
+}
+
+class BatchTest {
+    private val sizes = listOf(10L, 20L, 30L)
+
+    @Test fun eachFileStartsAfterTheOnesBeforeIt() {
+        assertEquals(0L, Batch.before(sizes, 0))
+        assertEquals(10L, Batch.before(sizes, 1))
+        assertEquals(30L, Batch.before(sizes, 2))
+    }
+
+    @Test fun outOfRangeIndexesAreClamped() {
+        assertEquals(0L, Batch.before(sizes, -4))
+        assertEquals(60L, Batch.before(sizes, 99))
+        assertEquals(0L, Batch.before(emptyList(), 3))
+    }
+}
+
+class EtaTest {
+    @Test fun secondsLeftAtTheCurrentSpeed() {
+        assertEquals(5.0, Eta.seconds(50_000_000, 100_000_000, 10_000_000.0)!!, 1e-9)
+    }
+
+    @Test fun noAnswerUntilThereIsAnHonestOne() {
+        assertNull(Eta.seconds(0, 100, 0.0))               // nothing measured yet
+        assertNull(Eta.seconds(100, 100, 5e6))             // nothing left
+        assertNull(Eta.seconds(120, 100, 5e6))             // over
+        assertNull(Eta.seconds(10, 0, 5e6))                // unknown size
+    }
+}
+
+class OrbTest {
+    private val stop = 100f
+
+    @Test fun landingFollowsHalfTheTravel() {
+        assertEquals(Mode.SEND, Orb.landing(-60f, stop))
+        assertEquals(Mode.RECEIVE, Orb.landing(60f, stop))
+        assertEquals(Mode.NEUTRAL, Orb.landing(0f, stop))
+        assertEquals(Mode.NEUTRAL, Orb.landing(49f, stop))
+        assertEquals(Mode.NEUTRAL, Orb.landing(-49f, stop))
+    }
+
+    @Test fun atRestEveryLandingCounts() {
+        for (cur in Mode.values()) for (land in Mode.values()) assertTrue(Orb.counts(cur, land, busy = false))
+    }
+
+    @Test fun aBrushDuringATransferNeverCancelsIt() {
+        // The bead sits mid-page while bytes move, so a wobble lands in the middle: that is NEUTRAL.
+        assertFalse(Orb.counts(Mode.SEND, Mode.NEUTRAL, busy = true))
+        assertFalse(Orb.counts(Mode.RECEIVE, Mode.NEUTRAL, busy = true))
+    }
+
+    @Test fun pullingTowardsTheSameSideDoesNotCancelEither() {
+        assertFalse(Orb.counts(Mode.SEND, Mode.SEND, busy = true))
+        assertFalse(Orb.counts(Mode.RECEIVE, Mode.RECEIVE, busy = true))
+    }
+
+    @Test fun aRealPullToTheOtherSideCancels() {
+        assertTrue(Orb.counts(Mode.SEND, Mode.RECEIVE, busy = true))      // sender pulls down
+        assertTrue(Orb.counts(Mode.RECEIVE, Mode.SEND, busy = true))      // receiver pushes up
+    }
+}
+
+class StatusLineTest {
+    @Test fun oneFileShowsSpeedAndTimeLeft() {
+        assertEquals("8.4 MB/s  ·  12 s left", Fmt.status(0, 1, 8_400_000.0, 12.0))
+    }
+
+    @Test fun aBatchAlsoSaysWhichFile() {
+        assertEquals("2 of 5  ·  8.4 MB/s  ·  3 min left", Fmt.status(1, 5, 8_400_000.0, 170.0))
+    }
+
+    @Test fun beforeAnythingIsMeasuredThereIsOnlyADot() {
+        assertEquals("·", Fmt.status(0, 1, 0.0, null))
+        assertEquals("2 of 3", Fmt.status(1, 3, 0.0, null))
+    }
+
+    @Test fun timeLeftNeverReadsZero() {
+        assertEquals("1 s left", Fmt.remaining(0.2))
+        assertEquals("59 s left", Fmt.remaining(59.0))
+        assertEquals("1 min left", Fmt.remaining(60.0))
+    }
+
+    @Test fun theResultPageShowsTheRealAverage() {
+        assertEquals("42.0 MB  ·  6.0 s  ·  7.0 MB/s", Fmt.summary(42_000_000, 6.0))
+        assertEquals("1 KB  ·  0.1 s", Fmt.summary(0, 0.1))
+        assertEquals("340 KB  ·  0.2 s", Fmt.summary(340_000, 0.2))     // too quick to call a speed
+    }
+}

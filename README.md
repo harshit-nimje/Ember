@@ -15,6 +15,12 @@ Kotlin + Jetpack Compose, in the visual language of Still: black paper, Fraunces
 - **Nothing ends on its own.** A queued batch stays queued and the app keeps listening for as long as you are
   in send mode. Pulling the orb down is the only way to cancel, and it works mid-transfer too. Cancelling also
   empties the queue, so the next send starts clean; from receive, pushing the orb up is the same cancel.
+  Mid-transfer it has to be a real pull to the other side: a brush, a wobble or a drag that ends where it started
+  is ignored, so a stray touch cannot throw away a transfer and its queue.
+- **Share many.** Share → Ember works for one file or a whole selection from Gallery or Files. A file already on
+  the list is not added twice.
+- **While bytes move** the small line reads speed and time left; when it ends, the result shows the average
+  speed it really managed. A received batch opens Downloads; a single file opens in its own app.
 - **While nothing is chosen**, the page talks to itself: one line at a time, teaching the gesture once and then
   saying whatever it likes.
 - **When an attempt fails**, the orb sinks and drains of colour for a moment and the queue is still there. Only
@@ -35,7 +41,8 @@ Nearby encrypts the link but cannot know *which* phone you meant. So after conne
 - **One peer at a time, app open on both phones.** Receiving does not work from the background.
 - **NFC phone-to-phone varies by maker.** Test on more than one pair.
 - **Compiles and its unit tests pass in CI, but it has not been run on a device.** The handshake, framing,
-  proofs and slots are covered (34 tests); the radio behaviour is not, and that is where the surprises live.
+  proofs, slots, batch offsets, ETA and the orb's release rules are covered (50 tests); the radio behaviour is
+  not, and that is where the surprises live.
 
 ## Build
 ```bash

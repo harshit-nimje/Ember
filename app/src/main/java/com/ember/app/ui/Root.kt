@@ -1,5 +1,6 @@
 package com.ember.app.ui
 
+import android.app.DownloadManager
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,7 +64,9 @@ import com.ember.app.Access
 import com.ember.app.Feel
 import com.ember.app.Fmt
 import com.ember.app.Heat
+import com.ember.app.Eta
 import com.ember.app.Mode
+import com.ember.app.Orb
 import com.ember.app.Outgoing
 import com.ember.app.Phase
 import com.ember.app.Progress
@@ -259,17 +262,17 @@ fun Root(vm: TapViewModel) {
     val step = (phase as? Phase.Moving)?.let { Progress.step(Progress.percent(it.done, it.total)) } ?: -1
     LaunchedEffect(step) { if (step > 0) Feel.step(view, step) }
 
+    // One file opens in whatever handles it. A batch has no single file to open, so it opens Downloads.
     val open = { d: Phase.Done ->
         val u = d.where
-        if (u != null) {
-            val ok = runCatching {
-                ctx.startActivity(
-                    Intent(Intent.ACTION_VIEW).setDataAndType(u, d.mime)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }.isSuccess
-            if (!ok) vm.say("Nothing here opens that.")
+        val go = if (u != null) {
+            Intent(Intent.ACTION_VIEW).setDataAndType(u, d.mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+        val ok = runCatching { ctx.startActivity(go) }.isSuccess
+        if (!ok) vm.say(if (u != null) "Nothing here opens that." else "Couldn't open Downloads.")
     }
 
     Box(
@@ -344,13 +347,9 @@ fun Root(vm: TapViewModel) {
                     },
                     onDragEnd = {
                         dragging = false
-                        vm.setMode(
-                            when {
-                                orbY < -stopPx * .5f -> Mode.SEND
-                                orbY > stopPx * .5f -> Mode.RECEIVE
-                                else -> Mode.NEUTRAL
-                            }
-                        )
+                        // The view model decides whether this release counts: mid-transfer only a real pull
+                        // to the other side cancels. Either way the orb glides back to wherever it belongs.
+                        vm.setMode(Orb.landing(orbY, stopPx))
                         glide++
                     },
                     onDragCancel = { dragging = false; glide++ },
@@ -546,8 +545,7 @@ private fun MovingPage(m: Phase.Moving, heat: Float) {
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                if (m.count > 1) "${m.index + 1} of ${m.count}  ·  ${Fmt.speed(m.speed)} MB/s"
-                else if (m.speed > 0) "${Fmt.speed(m.speed)} MB/s" else "·",
+                Fmt.status(m.index, m.count, m.speed, Eta.seconds(m.done, m.total, m.speed)),
                 color = p.ink.copy(alpha = .35f),
                 fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 15.sp,
                 style = TextStyle(fontFeatureSettings = "tnum"),
@@ -574,7 +572,7 @@ private fun DonePage(d: Phase.Done, onOpen: () -> Unit, onAgain: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         Reveal(900) {
             Text(
-                Fmt.size(d.bytes) + "  ·  " + Fmt.seconds(d.seconds), color = p.ink.copy(alpha = .38f),
+                Fmt.summary(d.bytes, d.seconds), color = p.ink.copy(alpha = .38f),
                 fontFamily = Type.serif(350), fontWeight = FontWeight(350), fontSize = 17.sp,
                 style = TextStyle(fontFeatureSettings = "tnum"),
             )
@@ -582,7 +580,7 @@ private fun DonePage(d: Phase.Done, onOpen: () -> Unit, onAgain: () -> Unit) {
         Spacer(Modifier.weight(1f))
         Reveal(1400) {
             Row {
-                if (!d.sending && d.where != null) {
+                if (!d.sending) {
                     Action("open", onClick = onOpen)
                     Spacer(Modifier.width(28.dp))
                 }
