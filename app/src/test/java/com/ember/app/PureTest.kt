@@ -227,3 +227,34 @@ class ScaleTest {
         assertEquals(Scale.rate(10), Scale.rate(99), 0f)
     }
 }
+
+/** Where a file sits in a batch. The receiver trusts this for "2 of 5", so it has to be checked, not assumed. */
+class SlotTest {
+    @Test fun roundTrips() {
+        val s = Slot.decode(Slot(2, 5, 4_200_000_000L).encode())!!
+        assertEquals(2, s.index)
+        assertEquals(5, s.count)
+        assertEquals(4_200_000_000L, s.bytes)
+    }
+
+    @Test fun theFirstFileOfASingleFileBatchIsStillValid() {
+        val s = Slot.decode(Slot(0, 1, 10).encode())!!
+        assertEquals(0, s.index)
+        assertEquals(1, s.count)
+    }
+
+    @Test fun nonsenseIsRejected() {
+        assertNull(Slot.decode(ByteArray(0)))
+        assertNull(Slot.decode("B".toByteArray()))
+        assertNull(Slot.decode("B0/1".toByteArray()))              // no byte count
+        assertNull(Slot.decode("B1/2/9".toByteArray()))            // index past the count
+        assertNull(Slot.decode("B2/2/9".toByteArray()))            // index equal to the count
+        assertNull(Slot.decode("B0/0/9".toByteArray()))            // a batch of nothing
+        assertNull(Slot.decode("Bx/1/9".toByteArray()))
+        assertNull(Slot.decode("M0/1/9".toByteArray()))            // another message type
+    }
+
+    @Test fun aNegativeByteCountClamps() {
+        assertEquals(0L, Slot.decode("B0/1/-5".toByteArray())!!.bytes)
+    }
+}

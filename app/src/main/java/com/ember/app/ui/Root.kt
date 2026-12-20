@@ -12,11 +12,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,12 +24,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,18 +40,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -60,25 +62,38 @@ import com.ember.app.Access
 import com.ember.app.Feel
 import com.ember.app.Fmt
 import com.ember.app.Heat
+import com.ember.app.Mode
+import com.ember.app.Outgoing
 import com.ember.app.Phase
 import com.ember.app.Progress
 import com.ember.app.TapViewModel
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 private val PagePad = 28.dp
 
+/** How far the orb travels to say "send" or "receive". */
+private val Stop = 104.dp
+
+/** How far it sinks when something fails. */
+private val Sink = 34.dp
+
 /**
- * One black page. A glow sits on it (the orb), and everything else is type. No lists, no device names, no
- * progress bars: you touch a phone and watch the page warm up.
+ * One page. A glow sits on it (the orb), and everything else is type. No lists of devices, no accept dialogs.
+ *
+ * The orb is also the only control: drag it up and it settles high, which means sending; pull it down and it
+ * settles low, which means receiving; leave it in the middle and nothing is armed. Its height is the mode, so
+ * there is nothing on the page you have to read and believe.
  *
  * Speed is heat. The faster bytes move, the warmer the paper and the glow get, and the heavier the numerals
- * grow (weight is temperature, as in Still).
+ * grow. While bytes move the orb stops being an orb and becomes a bead on a progress line.
  */
 @Composable
 fun Root(vm: TapViewModel) {
     val p = LocalPalette.current
     val phase by vm.phase.collectAsStateWithLifecycle()
     val note by vm.note.collectAsStateWithLifecycle()
+    val sad by vm.sad.collectAsStateWithLifecycle()
     val view = LocalView.current
     val ctx = LocalContext.current
 
@@ -87,10 +102,25 @@ fun Root(vm: TapViewModel) {
         if (ok) Feel.begin(view)
         vm.onAccess(ok)
     }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.offer(uri)
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) { Feel.queued(view); vm.add(uris) }
     }
     LaunchedEffect(Unit) { if (Access.granted(ctx)) vm.onAccess(true) }
+
+    // ---- where the orb sits ---------------------------------------------------------------------------
+
+    val density = LocalDensity.current
+    val stopPx = remember(density) { with(density) { Stop.toPx() } }
+    val sinkPx = remember(density) { with(density) { Sink.toPx() } }
+    val settle = when (phase) {
+        is Phase.Receive -> stopPx
+        is Phase.Send -> -stopPx
+        else -> 0f
+    }
+    val base by animateFloatAsState(settle, tween(460, easing = Soft), label = "mode")
+    var drag by remember { mutableFloatStateOf(0f) }
+    val movable = phase is Phase.Neutral || phase is Phase.Receive || phase is Phase.Send
+    val orbY = base + drag + (if (sad != null) sinkPx else 0f)
 
     // ---- the stage: heat, the orb, the bloom ----------------------------------------------------------
 
@@ -100,10 +130,11 @@ fun Root(vm: TapViewModel) {
     val orbScale by animateFloatAsState(
         when (phase) {
             is Phase.NeedAccess -> .5f
-            is Phase.Idle -> 1f
-            is Phase.Queued -> .8f
+            is Phase.Neutral -> 1f
+            is Phase.Receive -> .9f
+            is Phase.Send -> .9f
             is Phase.Linking -> .3f
-            is Phase.Moving -> 1.9f
+            is Phase.Moving -> .12f
             is Phase.Done -> .6f
             is Phase.Lost -> .4f
         },
@@ -112,21 +143,22 @@ fun Root(vm: TapViewModel) {
     val orbAlpha by animateFloatAsState(
         when (phase) {
             is Phase.NeedAccess -> .35f
-            is Phase.Idle -> .85f
-            is Phase.Queued -> 1f
+            is Phase.Neutral -> .7f
+            is Phase.Receive -> .9f
+            is Phase.Send -> .9f
             is Phase.Linking -> 1f
-            is Phase.Moving -> .55f
+            is Phase.Moving -> .1f
             is Phase.Done -> .7f
             is Phase.Lost -> .3f
         },
         tween(900, easing = Soft), label = "orbAlpha",
     )
 
-    // It breathes slowly while it waits to receive, and twice as fast while a file is waiting for a touch.
+    // It breathes slowly while it waits to receive, and twice as fast while a batch waits for a touch.
     val breath = remember { Animatable(0f) }
-    val queued = phase is Phase.Queued
-    LaunchedEffect(queued) {
-        val ms = if (queued) 1400 else 3250
+    val eager = phase is Phase.Send && (phase as? Phase.Send)?.files?.isNotEmpty() == true
+    LaunchedEffect(eager) {
+        val ms = if (eager) 1400 else 3250
         while (true) {
             breath.animateTo(1f, tween(ms, easing = FastOutSlowInEasing))
             breath.animateTo(0f, tween(ms, easing = FastOutSlowInEasing))
@@ -154,8 +186,8 @@ fun Root(vm: TapViewModel) {
             is Phase.Moving -> if (was !is Phase.Moving) Feel.linked(view)
             is Phase.Done -> { Feel.done(view); pulse++ }
             is Phase.Lost -> Feel.lost(view)
-            is Phase.Queued -> if (was !is Phase.Queued) Feel.queued(view)
-            is Phase.Idle -> if (was is Phase.Queued) Feel.aside(view)
+            is Phase.Send -> if (was !is Phase.Send) Feel.queued(view)
+            is Phase.Receive -> if (was !is Phase.Receive) Feel.aside(view)
             else -> {}
         }
     }
@@ -181,8 +213,9 @@ fun Root(vm: TapViewModel) {
         Modifier
             .fillMaxSize()
             .drawBehind {
-                val glow = lerp(p.accent, p.ember, heat)
-                val at = Offset(size.width * .5f, size.height * .40f)
+                val tint = lerp(p.accent, p.ember, heat)
+                val glow = if (sad != null) lerp(tint, Color(0xFF7C7C86), .65f) else tint
+                val at = Offset(size.width * .5f, size.height * .5f + orbY)
 
                 drawRect(lerp(p.paper, p.warm, heat * .85f))
                 drawRect(
@@ -194,22 +227,38 @@ fun Root(vm: TapViewModel) {
                 )
 
                 val b = breath.value
-                val r = size.minDimension * 0.22f * orbScale * (0.92f + 0.08f * b)
-                if (orbAlpha > 0.01f && r > 1f) {
-                    drawCircle(
-                        Brush.radialGradient(
-                            listOf(
-                                glow.copy(alpha = orbAlpha * (0.55f + 0.25f * b)),
-                                glow.copy(alpha = orbAlpha * 0.18f),
-                                Color.Transparent,
+                val moving = phase as? Phase.Moving
+                if (moving != null) {
+                    // The orb becomes a bead on a line: the line is the batch, the bead is how far it has got.
+                    val frac =
+                        if (moving.total > 0) (moving.done.toFloat() / moving.total).coerceIn(0f, 1f) else 0f
+                    val x0 = PagePad.toPx()
+                    val x1 = size.width - PagePad.toPx()
+                    val to = x0 + (x1 - x0) * frac
+                    drawLine(p.ink.copy(alpha = .12f), Offset(x0, at.y), Offset(x1, at.y), strokeWidth = 1.dp.toPx())
+                    if (frac > 0f) {
+                        drawLine(glow, Offset(x0, at.y), Offset(to, at.y), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                    drawCircle(glow.copy(alpha = .14f), radius = 24.dp.toPx(), center = Offset(to, at.y))
+                    drawCircle(glow, radius = 5.5f.dp.toPx(), center = Offset(to, at.y))
+                } else {
+                    val r = size.width * .16f * orbScale * (1f + .05f * b)
+                    if (orbAlpha > 0.01f && r > 1f) {
+                        drawCircle(
+                            Brush.radialGradient(
+                                listOf(
+                                    glow.copy(alpha = orbAlpha * (0.55f + 0.25f * b)),
+                                    glow.copy(alpha = orbAlpha * 0.18f),
+                                    Color.Transparent,
+                                ),
+                                center = at,
+                                radius = r * 1.7f,
                             ),
-                            center = at,
                             radius = r * 1.7f,
-                        ),
-                        radius = r * 1.7f,
-                        center = at,
-                    )
-                    drawCircle(glow.copy(alpha = orbAlpha), radius = r * 0.30f, center = at)
+                            center = at,
+                        )
+                        drawCircle(glow.copy(alpha = orbAlpha), radius = r * 0.30f, center = at)
+                    }
                 }
 
                 val v = bloom.value
@@ -223,26 +272,50 @@ fun Root(vm: TapViewModel) {
                     )
                 }
             }
-            .pointerInput(phase::class) {
-                when (vm.phase.value) {
-                    // Hold the glow to choose a file. A plain tap only says so.
-                    is Phase.Idle -> detectTapGestures(
-                        onTap = { Feel.press(view); vm.say("Hold the glow to choose a file.") },
-                        onLongPress = { Feel.press(view); pick.launch(arrayOf("*/*")) },
-                    )
-                    // Swipe left to set the queued file aside, as in Still.
-                    is Phase.Queued -> {
-                        var dx = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { dx = 0f },
-                            onHorizontalDrag = { _, d -> dx += d },
-                            onDragEnd = { if (dx < -120.dp.toPx()) vm.unqueue() },
+            .pointerInput(movable, stopPx) {
+                if (!movable) return@pointerInput
+                detectVerticalDragGestures(
+                    onDragStart = { drag = 0f },
+                    onVerticalDrag = { _, dy -> drag += dy },
+                    onDragEnd = {
+                        val landed = base + drag
+                        vm.setMode(
+                            when {
+                                landed < -stopPx * .5f -> Mode.SEND
+                                landed > stopPx * .5f -> Mode.RECEIVE
+                                else -> Mode.NEUTRAL
+                            }
                         )
-                    }
-                    else -> {}
-                }
+                        drag = 0f
+                    },
+                    onDragCancel = { drag = 0f },
+                )
             }
     ) {
+        // The orb is the control. It has no ink of its own; this is just the target around the glow.
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .offset { IntOffset(0, orbY.roundToInt()) }
+                .size(220.dp)
+                .pointerInput(phase::class) {
+                    detectTapGestures(
+                        onTap = {
+                            Feel.press(view)
+                            when (vm.phase.value) {
+                                is Phase.Send -> pick.launch(arrayOf("*/*"))
+                                is Phase.Receive -> vm.say("Touch a phone that has a file.")
+                                is Phase.Neutral -> vm.say("Up to send. Down to receive.")
+                                else -> {}
+                            }
+                        },
+                        onLongPress = {
+                            if (vm.phase.value is Phase.Send) { Feel.press(view); pick.launch(arrayOf("*/*")) }
+                        },
+                    )
+                }
+        )
+
         AnimatedContent(
             targetState = phase,
             transitionSpec = {
@@ -253,14 +326,17 @@ fun Root(vm: TapViewModel) {
         ) { ph ->
             when (ph) {
                 is Phase.NeedAccess -> AccessPage { Feel.press(view); ask.launch(Access.needed()) }
-                is Phase.Idle -> Waiting(
-                    note, listOf("Touch another phone to receive.", "Hold the glow to choose a file.", "Share to Ember from any app."),
-                )
-                is Phase.Queued -> QueuedPage(ph, note)
-                is Phase.Linking -> Bottom { Hint("linking") }
+                is Phase.Neutral -> ModePage(Mode.NEUTRAL, sad ?: note, emptyList(), {})
+                is Phase.Receive -> ModePage(Mode.RECEIVE, sad ?: note, emptyList(), {})
+                is Phase.Send -> ModePage(Mode.SEND, sad ?: note, ph.files, { vm.remove(it) })
+                is Phase.Linking -> Bottom { Hint(sad ?: note ?: "linking") }
                 is Phase.Moving -> MovingPage(ph, heat)
                 is Phase.Done -> DonePage(ph, onOpen = { open(ph) }, onAgain = { Feel.press(view); vm.again() })
-                is Phase.Lost -> LostPage(ph, onAgain = { Feel.press(view); vm.again() }, onLeave = { Feel.press(view); vm.leave() })
+                is Phase.Lost -> LostPage(
+                    ph,
+                    onAgain = { Feel.press(view); vm.again() },
+                    onLeave = { Feel.press(view); vm.leave() },
+                )
             }
         }
     }
@@ -293,39 +369,73 @@ private fun AccessPage(onAllow: () -> Unit) {
     }
 }
 
-/** Idle: nothing on the page but the glow, and one line that changes now and then. */
+/**
+ * Neutral, receiving or sending: the same page with one word and, when there is a queue, the queue itself.
+ * Nothing here is a button. The orb is the control, and these lines only say what the orb is doing.
+ */
 @Composable
-private fun Waiting(note: String?, hints: List<String>) {
-    var i by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { delay(7000); i++ } }
-    Bottom { Hint(note ?: hints[i % hints.size]) }
-}
-
-@Composable
-private fun QueuedPage(q: Phase.Queued, note: String?) {
+private fun ModePage(mode: Mode, line: String?, files: List<Outgoing>, onRemove: (Outgoing) -> Unit) {
     val p = LocalPalette.current
-    var i by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { delay(6000); i++ } }
-    val hints = listOf("Touch the other phone.", "Swipe left to set it aside.")
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
-        Column(Modifier.align(Alignment.BottomStart).padding(bottom = 112.dp)) {
-            Reveal(0) {
-                Text(
-                    q.file.meta.name, color = p.ink,
-                    fontFamily = Type.serif(330), fontWeight = FontWeight(330),
-                    fontSize = 34.sp, lineHeight = 38.sp, letterSpacing = (-0.005).em,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Reveal(250) {
-                Text(
-                    Fmt.size(q.file.meta.size), color = p.ink.copy(alpha = .38f),
-                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 20.sp,
-                )
+        if (mode != Mode.NEUTRAL) {
+            Text(
+                if (mode == Mode.SEND) "send" else "receive",
+                color = p.ink.copy(alpha = .3f),
+                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 16.sp,
+                modifier = Modifier.align(Alignment.TopStart).padding(top = 76.dp),
+            )
+        }
+        if (mode == Mode.SEND && files.isNotEmpty()) {
+            Column(Modifier.align(Alignment.BottomStart).padding(bottom = 92.dp)) {
+                files.take(4).forEach { FileRow(it, onRemove) }
+                if (files.size > 4) {
+                    Text(
+                        "+${files.size - 4} more",
+                        color = p.ink.copy(alpha = .3f),
+                        fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 15.sp,
+                    )
+                }
             }
         }
-        Hint(note ?: hints[i % hints.size], Modifier.align(Alignment.BottomStart).padding(bottom = 40.dp))
+        Hint(line ?: defaultLine(mode, files), Modifier.align(Alignment.BottomStart).padding(bottom = 40.dp))
+    }
+}
+
+private fun defaultLine(mode: Mode, files: List<Outgoing>): String = when (mode) {
+    Mode.NEUTRAL -> "Up to send. Down to receive."
+    Mode.RECEIVE -> "Touch a phone that has a file."
+    Mode.SEND -> if (files.isEmpty()) "Tap the glow to choose files." else "Touch the other phone."
+}
+
+/** One queued file. Swipe it left to take it off the batch. */
+@Composable
+private fun FileRow(f: Outgoing, onRemove: (Outgoing) -> Unit) {
+    val p = LocalPalette.current
+    var dx by remember(f) { mutableFloatStateOf(0f) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .offset { IntOffset(dx.roundToInt(), 0) }
+            .pointerInput(f) {
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { _, d -> dx = (dx + d).coerceAtMost(0f) },
+                    onDragEnd = { if (dx < -110.dp.toPx()) onRemove(f) else dx = 0f },
+                )
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            f.meta.name, color = p.ink.copy(alpha = .78f),
+            fontFamily = Type.serif(350), fontWeight = FontWeight(350), fontSize = 17.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            Fmt.size(f.meta.size), color = p.ink.copy(alpha = .3f),
+            fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 14.sp,
+            modifier = Modifier.padding(start = 12.dp),
+        )
     }
 }
 
@@ -335,43 +445,38 @@ private fun MovingPage(m: Phase.Moving, heat: Float) {
     val p = LocalPalette.current
     val pct = Progress.percent(m.done, m.total)
     val w = Heat.weight(heat)
-    val frac by animateFloatAsState(
-        if (m.total > 0) (m.done.toFloat() / m.total).coerceIn(0f, 1f) else 0f,
-        tween(500, easing = Soft), label = "frac",
-    )
-    val tint = lerp(p.accent, p.ember, heat)
 
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
-        Column(Modifier.align(Alignment.CenterStart).offset(y = (-60).dp)) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    "$pct", color = p.ink,
-                    fontFamily = Type.serif(w), fontWeight = FontWeight(w), fontSize = 132.sp,
-                    letterSpacing = (-0.02).em,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
-                )
-                Text(
-                    "%", color = p.ink.copy(alpha = .45f),
-                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 28.sp,
-                    modifier = Modifier.padding(start = 6.dp, bottom = 26.dp),
-                )
-            }
+        Row(
+            Modifier.align(Alignment.Center).offset(y = (-92).dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
             Text(
-                if (m.speed > 0) Fmt.speed(m.speed) + " MB/s" else "·",
-                color = p.ink.copy(alpha = .45f),
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 22.sp,
+                "$pct", color = p.ink,
+                fontFamily = Type.serif(w), fontWeight = FontWeight(w), fontSize = 132.sp,
+                letterSpacing = (-0.02).em,
                 style = TextStyle(fontFeatureSettings = "tnum"),
             )
-        }
-        Column(Modifier.align(Alignment.BottomStart).padding(bottom = 40.dp)) {
             Text(
-                m.name, color = p.ink.copy(alpha = .38f),
+                "%", color = p.ink.copy(alpha = .45f),
+                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 28.sp,
+                modifier = Modifier.padding(start = 6.dp, bottom = 26.dp),
+            )
+        }
+        Column(Modifier.align(Alignment.Center).offset(y = 58.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                m.name, color = p.ink.copy(alpha = .5f),
                 fontFamily = Type.serif(350), fontWeight = FontWeight(350), fontSize = 17.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(14.dp))
-            // Sending fills left to right; receiving fills right to left. No words needed for which is which.
-            Hairline(frac, fromEnd = !m.sending, tint = tint)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (m.count > 1) "${m.index + 1} of ${m.count}  ·  ${Fmt.speed(m.speed)} MB/s"
+                else if (m.speed > 0) "${Fmt.speed(m.speed)} MB/s" else "·",
+                color = p.ink.copy(alpha = .35f),
+                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 15.sp,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
         }
     }
 }
@@ -430,7 +535,7 @@ private fun LostPage(l: Phase.Lost, onAgain: () -> Unit, onLeave: () -> Unit) {
         Spacer(Modifier.weight(1f))
         Reveal(1200) {
             Row {
-                if (l.file != null) {
+                if (l.files.isNotEmpty()) {
                     Action("again", onClick = onAgain)
                     Spacer(Modifier.width(28.dp))
                     Action("leave it", dim = true, onClick = onLeave)
@@ -494,19 +599,9 @@ private fun Action(text: String, dim: Boolean = false, onClick: () -> Unit) {
         text, color = if (dim) p.ink.copy(alpha = .4f) else p.accent,
         fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 24.sp,
         modifier = Modifier
-            .clickable(remember { MutableInteractionSource() }, null, onClick = onClick)
+            .pointerInput(Unit) { detectTapGestures(onTap = { onClick() }) }
             .padding(vertical = 10.dp),
     )
-}
-
-@Composable
-private fun Hairline(frac: Float, fromEnd: Boolean, tint: Color) {
-    val p = LocalPalette.current
-    Canvas(Modifier.fillMaxWidth().height(2.dp)) {
-        drawRect(p.ink.copy(alpha = .10f))
-        val w = size.width * frac
-        drawRect(tint, topLeft = Offset(if (fromEnd) size.width - w else 0f, 0f), size = Size(w, size.height))
-    }
 }
 
 /** Things arrive one after another and settle, never pop. */

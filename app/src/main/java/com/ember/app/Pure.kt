@@ -97,6 +97,7 @@ object Apdu {
 object Wire {
     const val SENDER = 'S'
     const val RECEIVER = 'R'
+    const val SLOT = 'B'
     const val META = 'M'
 
     private fun mac(secret: ByteArray, auth: ByteArray, who: Char): ByteArray {
@@ -113,6 +114,28 @@ object Wire {
     fun checks(msg: ByteArray, who: Char, secret: ByteArray, auth: ByteArray): Boolean =
         msg.size > 1 && msg[0] == who.code.toByte() &&
             MessageDigest.isEqual(msg.copyOfRange(1, msg.size), mac(secret, auth, who))
+}
+
+/**
+ * Where a file sits in the batch: which one, how many, and how many bytes the whole batch is. Sent immediately
+ * before the [Meta] it belongs to, so the receiving page can show "2 of 5" and a bar against the real total from
+ * the first byte rather than growing as each file is announced.
+ */
+class Slot(val index: Int, val count: Int, val bytes: Long) {
+    fun encode(): ByteArray = "${Wire.SLOT}$index/$count/$bytes".toByteArray(Charsets.UTF_8)
+
+    companion object {
+        fun decode(b: ByteArray): Slot? {
+            if (b.size < 2 || b[0] != Wire.SLOT.code.toByte()) return null
+            val parts = String(b, 1, b.size - 1, Charsets.UTF_8).split('/')
+            if (parts.size != 3) return null
+            val index = parts[0].toIntOrNull() ?: return null
+            val count = parts[1].toIntOrNull() ?: return null
+            val bytes = parts[2].toLongOrNull() ?: return null
+            if (count < 1 || index < 0 || index >= count) return null
+            return Slot(index, count, bytes.coerceAtLeast(0L))
+        }
+    }
 }
 
 /** The file's name, size and type, sent once the proofs have passed. */

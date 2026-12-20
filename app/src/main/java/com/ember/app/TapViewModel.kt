@@ -17,22 +17,34 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Which side of the tap this phone is on. Nothing is chosen for you: the app opens neutral, and you move the orb
+ * up to send or pull it down to receive. The orb's height *is* the mode, so there is nothing to read and believe.
+ */
+enum class Mode { NEUTRAL, RECEIVE, SEND }
+
 /** What the page is showing. One at a time; the screen is a function of this. */
 sealed interface Phase {
     /** Nearby needs permissions before anything can happen. */
     object NeedAccess : Phase
 
-    /** Armed to receive: a touch from a phone with a file lands here. */
-    object Idle : Phase
+    /** Opened, nothing chosen. The orb sits in the middle. */
+    object Neutral : Phase
 
-    /** A file is chosen and waiting for a touch. */
-    class Queued(val file: Outgoing) : Phase
+    /** Armed to receive: a touch from a phone with a file lands here. The orb sits low. */
+    object Receive : Phase
+
+    /** Sending: the queue is listed under the orb, which sits high. */
+    class Send(val files: List<Outgoing>) : Phase
 
     /** The phones touched; the link is being proven. */
-    class Linking(val sending: Boolean, val file: Outgoing?) : Phase
+    class Linking(val sending: Boolean, val files: List<Outgoing>) : Phase
 
+    /** [done] and [total] are bytes across the whole batch, not the current file. */
     data class Moving(
         val sending: Boolean,
+        val index: Int,
+        val count: Int,
         val name: String,
         val done: Long,
         val total: Long,
@@ -41,6 +53,7 @@ sealed interface Phase {
 
     class Done(
         val sending: Boolean,
+        val count: Int,
         val name: String,
         val bytes: Long,
         val seconds: Double,
@@ -48,8 +61,8 @@ sealed interface Phase {
         val mime: String,
     ) : Phase
 
-    /** [file] is set when we were sending, so "again" can pick up where it left off. */
-    class Lost(val why: String, val file: Outgoing?) : Phase
+    /** A dead end only: something the person has to change. [files] is kept so "again" can resume. */
+    class Lost(val why: String, val files: List<Outgoing>) : Phase
 }
 
 class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
@@ -61,119 +74,158 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _note = MutableStateFlow<String?>(null)
     val note: StateFlow<String?> = _note.asStateFlow()
 
+    /** The sad orb's line. Set for a couple of seconds after something failed, then cleared. */
+    private val _sad = MutableStateFlow<String?>(null)
+    val sad: StateFlow<String?> = _sad.asStateFlow()
+
     private val courier = Courier(app, this)
     private val meter = SpeedMeter()
-    private var startedAt = 0L
+
+    private var mode = Mode.NEUTRAL
+    private var files: List<Outgoing> = emptyList()
     private var access = false
     private var resumed = false
-    private var pending: Uri? = null
-    private var lastFile: Outgoing? = null
+    private var pending: List<Uri> = emptyList()
+    private var startedAt = 0L
+    private var doneBefore = 0L
+    private var total = 0L
+    private var tries = 0                     // consecutive recoverable failures
     private var timeout: Job? = null
     private var noteJob: Job? = null
+    private var sadJob: Job? = null
 
     init {
         // The receiving phone learns of a touch from the NFC service, which lives outside any screen.
         viewModelScope.launch {
-            Armed.touches.drop(1).collect { if (_phase.value is Phase.Idle) touchedAsReceiver() }
+            Armed.touches.drop(1).collect { if (mode == Mode.RECEIVE && _phase.value is Phase.Receive) touchedAsReceiver() }
         }
     }
 
-    // ---- lifecycle -----------------------------------------------------------------------------------
+    // ---- lifecycle ---------------------------------------------------------------------------------
 
     fun onAccess(granted: Boolean) {
         if (!granted) return
         access = true
-        if (_phase.value is Phase.NeedAccess) _phase.value = Phase.Idle
+        if (_phase.value is Phase.NeedAccess) _phase.value = resting()
         val p = pending
-        if (p != null) { pending = null; offer(p) } else syncRadio()
+        if (p.isNotEmpty()) { pending = emptyList(); add(p) } else syncRadio()
     }
 
     fun onResume() { resumed = true; syncRadio() }
 
     fun onPause() {
         resumed = false
-        // Idle and Queued are only listening; stop. A transfer in flight is left alone.
+        // Neutral, Receive and Send are only listening; stop. A transfer in flight is left alone.
         when (_phase.value) {
-            is Phase.Idle, is Phase.Queued -> { courier.stop(); Armed.handshake = null }
+            is Phase.Neutral, is Phase.Receive, is Phase.Send -> { courier.stop(); Armed.handshake = null }
             else -> {}
         }
+    }
+
+    /** Move the orb: this is the whole mode switch. */
+    fun setMode(m: Mode) {
+        if (busy()) return
+        if (mode == m) { syncRadio(); return }
+        mode = m
+        timeout?.cancel()
+        tries = 0
+        courier.stop()
+        Armed.handshake = null
+        _phase.value = resting()
+        syncRadio()
     }
 
     private fun syncRadio() {
-        if (!access || !resumed) return
-        when (val p = _phase.value) {
-            is Phase.Idle -> { val h = Handshake.fresh(); Armed.handshake = h; courier.receive(h) }
-            is Phase.Queued -> courier.discover(p.file)
-            else -> {}
+        if (!access || !resumed || busy()) return
+        when (mode) {
+            Mode.RECEIVE -> arm()
+            Mode.SEND -> if (files.isEmpty()) courier.stop() else courier.discover(files)
+            Mode.NEUTRAL -> courier.stop()
         }
     }
 
-    // ---- sending -------------------------------------------------------------------------------------
-
-    /** A file was picked or shared in. */
-    fun offer(uri: Uri) {
-        if (!access) { pending = uri; return }
-        when (_phase.value) {
-            is Phase.Linking, is Phase.Moving -> return
-            else -> {}
-        }
-        val o = Files.describe(getApplication<Application>(), uri)
-        if (o == null) { say("Can't read that one."); return }
-        queue(o)
+    private fun arm() {
+        val h = Armed.handshake ?: Handshake.fresh().also { Armed.handshake = it }
+        courier.receive(h)
     }
 
-    private fun queue(o: Outgoing) {
-        timeout?.cancel()
-        Armed.handshake = null
-        lastFile = o
-        _phase.value = Phase.Queued(o)
-        if (resumed) courier.discover(o) else courier.stop()
-        val nfc = NfcAdapter.getDefaultAdapter(getApplication<Application>())
-        if (nfc == null) say("This phone has no NFC.") else if (!nfc.isEnabled) say("NFC is off.")
+    private fun resting(): Phase = when (mode) {
+        Mode.NEUTRAL -> Phase.Neutral
+        Mode.RECEIVE -> Phase.Receive
+        Mode.SEND -> Phase.Send(files)
     }
 
-    /** Set the queued file aside. */
-    fun unqueue() {
-        if (_phase.value !is Phase.Queued) return
-        courier.stop()
-        _phase.value = Phase.Idle
+    private fun busy() = _phase.value is Phase.Linking || _phase.value is Phase.Moving
+
+    // ---- sending -----------------------------------------------------------------------------------
+
+    /** Files were picked or shared in. They join the queue; sending still waits for a touch. */
+    fun add(uris: List<Uri>) {
+        if (!access) { pending = pending + uris; return }
+        if (busy()) return
+        val app = getApplication<Application>()
+        val fresh = uris.mapNotNull { Files.describe(app, it) }
+        if (fresh.isEmpty()) { say("Can't read that one."); return }
+        files = files + fresh
+        mode = Mode.SEND
+        tries = 0
+        _phase.value = Phase.Send(files)
         syncRadio()
+    }
+
+    fun remove(o: Outgoing) {
+        if (busy()) return
+        files = files - o
+        _phase.value = Phase.Send(files)
+        syncRadio()
+    }
+
+    /** Set the queue aside and go back to no mode at all. */
+    fun clear() {
+        if (busy()) return
+        files = emptyList()
+        setMode(Mode.NEUTRAL)
     }
 
     /** The reader got an answer (or none) from the phone it touched. Runs on the main thread. */
     fun tapped(reply: ByteArray?) {
-        val q = _phase.value as? Phase.Queued ?: return
+        val send = _phase.value as? Phase.Send ?: return
+        if (send.files.isEmpty()) return
         val h = Apdu.read(reply)
-        if (h == null) { say("The other phone isn't open on Ember."); return }
-        _phase.value = Phase.Linking(true, q.file)
+        if (h == null) { sad("The other phone isn't open on Ember."); return }
+        _phase.value = Phase.Linking(true, send.files)
         startTimeout()
         courier.touched(h)
     }
 
-    // ---- receiving -----------------------------------------------------------------------------------
+    // ---- receiving ---------------------------------------------------------------------------------
 
     private fun touchedAsReceiver() {
         Armed.handshake = null          // taken: nobody else can touch this handshake
-        _phase.value = Phase.Linking(false, null)
+        _phase.value = Phase.Linking(false, emptyList())
         startTimeout()
     }
 
-    // ---- ending --------------------------------------------------------------------------------------
+    // ---- ending ------------------------------------------------------------------------------------
 
-    /** From Done: back to listening. From Lost: try the same file again. */
+    /** From Done: back to listening. From Lost: try the same batch again. */
     fun again() {
-        val p = _phase.value
         timeout?.cancel()
         courier.stop()
-        val f = (p as? Phase.Lost)?.file
-        if (f != null) { queue(f) } else { _phase.value = Phase.Idle; syncRadio() }
+        if (mode == Mode.SEND && files.isEmpty()) mode = Mode.NEUTRAL
+        tries = 0
+        _phase.value = resting()
+        syncRadio()
     }
 
-    /** From Lost: let it go. */
+    /** From Lost: let it go, and drop the queue with it. */
     fun leave() {
         timeout?.cancel()
         courier.stop()
-        _phase.value = Phase.Idle
+        files = emptyList()
+        mode = Mode.NEUTRAL
+        tries = 0
+        _phase.value = Phase.Neutral
         syncRadio()
     }
 
@@ -181,23 +233,21 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         timeout?.cancel()
         timeout = viewModelScope.launch {
             delay(LINK_TIMEOUT_MS)
-            if (_phase.value is Phase.Linking) lose("No link. Touch again.")
+            if (_phase.value is Phase.Linking) recover("No link. Touch again.")
         }
     }
 
-    private fun lose(why: String) {
+    /** A recoverable failure: the queue survives, the orb goes sad for a moment, then it listens again. */
+    private fun recover(why: String) {
         timeout?.cancel()
         Armed.handshake = null
         courier.stop()
-        _phase.value = Phase.Lost(why, sendingFile())
-    }
-
-    /** The file to offer again after a failure, only if this phone was the sender. */
-    private fun sendingFile(): Outgoing? = when (val p = _phase.value) {
-        is Phase.Linking -> if (p.sending) p.file else null
-        is Phase.Queued -> p.file
-        is Phase.Moving -> if (p.sending) lastFile else null
-        else -> null
+        sad(why)
+        if (busy() || _phase.value is Phase.Linking) _phase.value = resting()
+        viewModelScope.launch {
+            delay(RETRY_MS)
+            if (!busy() && _phase.value !is Phase.Lost) syncRadio()
+        }
     }
 
     fun say(text: String) {
@@ -206,34 +256,83 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         noteJob = viewModelScope.launch { delay(2600); _note.value = null }
     }
 
-    // ---- Courier.Out ---------------------------------------------------------------------------------
-
-    override fun outbound() {
-        val f = (_phase.value as? Phase.Linking)?.file ?: lastFile ?: return
-        timeout?.cancel()
-        meter.reset()
-        startedAt = SystemClock.elapsedRealtime()
-        _phase.value = Phase.Moving(true, f.meta.name, 0L, f.meta.size, 0.0)
+    private fun sad(text: String) {
+        sadJob?.cancel()
+        _sad.value = text
+        sadJob = viewModelScope.launch { delay(SAD_MS); _sad.value = null }
     }
 
-    override fun meta(m: Meta) {
+    // ---- Courier.Out -------------------------------------------------------------------------------
+
+    override fun outbound(index: Int, count: Int, name: String) {
         timeout?.cancel()
-        meter.reset()
-        startedAt = SystemClock.elapsedRealtime()
-        _phase.value = Phase.Moving(false, m.name, 0L, m.size, 0.0)
+        tries = 0
+        if (index == 0) {
+            meter.reset()
+            startedAt = SystemClock.elapsedRealtime()
+            doneBefore = 0L
+            total = files.sumOf { it.meta.size }
+        }
+        _phase.value = Phase.Moving(true, index, count, name, doneBefore, total, meter.bytesPerSec)
     }
 
-    override fun progress(done: Long, total: Long) {
+    override fun meta(m: Meta, index: Int, count: Int, bytes: Long) {
+        timeout?.cancel()
+        tries = 0
+        if (index == 0) {
+            meter.reset()
+            startedAt = SystemClock.elapsedRealtime()
+            doneBefore = 0L
+            total = bytes
+        }
+        _phase.value = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec)
+    }
+
+    override fun progress(index: Int, done: Long, total: Long) {
         val p = _phase.value as? Phase.Moving ?: return
         meter.sample(SystemClock.elapsedRealtime(), done)
-        _phase.value = p.copy(done = done, total = if (total > 0) total else p.total, speed = meter.bytesPerSec)
+        _phase.value = p.copy(done = doneBefore + done, speed = meter.bytesPerSec)
+    }
+
+    override fun received(file: Payload.File, m: Meta, index: Int, bytes: Long) {
+        doneBefore += m.size
+        viewModelScope.launch {
+            // The file is whole on this phone already; this copy puts it where the person can find it.
+            val uri = withContext(Dispatchers.IO) { Files.save(getApplication<Application>(), file, m) }
+            val count = (_phase.value as? Phase.Moving)?.count ?: (index + 1)
+            val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
+            if (uri == null) {
+                recover("Couldn't save ${m.name}.")
+            } else if (index + 1 >= count) {
+                _phase.value = Phase.Done(
+                    sending = false,
+                    count = count,
+                    name = if (count == 1) m.name else "$count files",
+                    bytes = if (total > 0) total else doneBefore,
+                    seconds = secs,
+                    where = if (count == 1) uri else null,
+                    mime = m.mime,
+                )
+                courier.stop()          // everything is on this phone; nothing more to listen for
+            } else {
+                _phase.value = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec)
+            }
+        }
     }
 
     override fun sent() {
         val p = _phase.value as? Phase.Moving ?: return
         val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
-        val mime = lastFile?.meta?.mime ?: "application/octet-stream"
-        val done = Phase.Done(true, p.name, p.total, secs, null, mime)
+        val mime = files.firstOrNull()?.meta?.mime ?: "application/octet-stream"
+        val done = Phase.Done(
+            sending = true,
+            count = p.count,
+            name = if (p.count == 1) p.name else "${p.count} files",
+            bytes = if (total > 0) total else p.total,
+            seconds = secs,
+            where = null,
+            mime = mime,
+        )
         _phase.value = done
         // "Sent" on this side means every byte left. Give the other phone a moment to take the last of them
         // before the link is dropped, then switch the radios off.
@@ -243,21 +342,18 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         }
     }
 
-    override fun received(file: Payload.File, m: Meta) {
-        val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
-        viewModelScope.launch {
-            // The file is whole on this phone already; this copy puts it where the person can find it.
-            val uri = withContext(Dispatchers.IO) { Files.save(getApplication<Application>(), file, m) }
-            if (uri == null) {
-                lose("Couldn't save it.")
-            } else {
-                _phase.value = Phase.Done(false, m.name, m.size, secs, uri, m.mime)
-                courier.stop()          // everything is on this phone; nothing more to listen for
-            }
-        }
+    override fun retry(why: String) {
+        tries++
+        if (tries > MAX_TRIES) { failed(why); return }
+        recover(why)
     }
 
-    override fun failed(why: String) = lose(why)
+    override fun failed(why: String) {
+        timeout?.cancel()
+        Armed.handshake = null
+        courier.stop()
+        _phase.value = Phase.Lost(why, files)
+    }
 
     override fun onCleared() {
         courier.stop()
@@ -267,6 +363,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     private companion object {
         const val LINK_TIMEOUT_MS = 15_000L
-        const val CLOSE_GRACE_MS = 3_000L
+        const val CLOSE_GRACE_MS = 4_000L
+        const val RETRY_MS = 1_400L
+        const val SAD_MS = 2_600L
+        const val MAX_TRIES = 3
     }
 }

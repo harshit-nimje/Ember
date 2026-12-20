@@ -5,13 +5,21 @@ Touch two phones. A file moves. No device list, no accept dialog, no internet.
 Kotlin + Jetpack Compose, in the visual language of Still: black paper, Fraunces, one glow, no buttons you don't need.
 
 ## How it works
-- **Send:** hold the glow, pick a file (or Share → Ember from any app). The file name appears. Touch the other phone.
-- **Receive:** just have Ember open. Touch a phone that has a file queued. It lands in `Downloads/Ember`.
+- **The orb is the mode.** It opens in the middle, doing nothing. Drag it **up** and it settles high: you are
+  sending. Pull it **down** and it settles low: you are receiving. Its height is the only mode indicator there is.
+- **Send:** in send mode, tap the glow to choose one or more files (or Share → Ember from any app). They list
+  under the orb. Swipe a row left to take it off the batch. Touch the other phone and the whole batch goes.
+- **Receive:** in receive mode, touch a phone that has files queued. They land in `Downloads/Ember`.
 - **Speed is heat.** The faster bytes move, the warmer the page glows and the heavier the numerals get.
-- Swipe left to set a queued file aside.
+- **While bytes move**, the orb stops being an orb: it becomes a bead on a line, and the line is the batch.
+- **When something fails**, the orb sinks and drains of colour for a moment and the app keeps trying. Only a
+  dead end (no Google Play services, Bluetooth off) stops the attempt and offers "again" or "leave it".
 
 ## The tap
 NFC carries only 23 bytes: a version, a public id and a one-time secret (`Pure.kt`, `Handshake`). The file moves over Nearby Connections (BLE to find each other, then Wi-Fi Direct / hotspot for speed).
+
+A batch is one sender and one receiver at a time: both phones in send mode will not connect, because neither
+advertises or answers the tap.
 
 Nearby encrypts the link but cannot know *which* phone you meant. So after connecting, each side proves it took part in the tap: an HMAC-SHA256 keyed by the NFC secret over the link's own authentication token (`Wire`). A stranger who sees the public id on the air cannot produce it, and a proof cannot be replayed on another link. The sender sends nothing until the receiver's proof checks out. The receiver also refuses any connection that arrives more than 20 s after a touch.
 
@@ -19,9 +27,10 @@ Nearby encrypts the link but cannot know *which* phone you meant. So after conne
 - **Offline path only.** The server-brokered online path (walk away after the tap) is not built yet.
 - **Needs Google Play services** (Nearby Connections).
 - **Android only.** iOS cannot take part in the tap.
-- **One file, one peer, app open on both phones.** Receiving does not work from the background.
+- **One peer at a time, app open on both phones.** Receiving does not work from the background.
 - **NFC phone-to-phone varies by maker.** Test on more than one pair.
-- **Not compiled or run on a device when this was written.** Only `Pure.kt` was compiled and tested (30 tests). CI will build the rest; expect a small round of compile and on-device fixes.
+- **Compiles and its unit tests pass in CI, but it has not been run on a device.** The handshake, framing,
+  proofs and slots are covered (34 tests); the radio behaviour is not, and that is where the surprises live.
 
 ## Build
 ```bash
@@ -30,7 +39,7 @@ gradle :app:testDebugUnitTest :app:assembleDebug     # Gradle 8.9, JDK 17
 The GitHub workflow runs the tests, builds the APK and attaches it to a release on every push to `main`.
 
 ## Files
-- `Pure.kt` handshake, NFC framing, proofs, speed and heat maths (plain JVM, tested)
+- `Pure.kt` handshake, NFC framing, proofs, batch slots, speed and heat maths (plain JVM, tested)
 - `Courier.kt` Nearby transport and the proof exchange
 - `TapService.kt` receiving half of the tap (host card emulation)
 - `TapViewModel.kt` the state machine behind every screen

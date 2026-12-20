@@ -3,11 +3,14 @@ package com.ember.app
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
 import com.google.android.gms.nearby.connection.ConnectionResolution
+import com.google.android.gms.nearby.connection.ConnectionsStatusCodes
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
 import com.google.android.gms.nearby.connection.DiscoveryOptions
 import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
@@ -23,7 +26,7 @@ class Outgoing(val uri: Uri, val meta: Meta)
  * The radio. The tap decided *who*; this moves the bytes (Nearby Connections: BLE to find each other, then it
  * upgrades itself to Wi-Fi Direct / a hotspot / the local network for speed). Offline: no server, no internet.
  *
- * One transfer at a time, one peer at a time (P2P_POINT_TO_POINT, which is also the highest-bandwidth strategy).
+ * One batch at a time, one peer at a time (P2P_POINT_TO_POINT, which is also the highest-bandwidth strategy).
  * Every callback to [Out] arrives on the main thread, which is where Nearby delivers its own.
  *
  * The order of things, receiver R and sender S:
@@ -32,18 +35,26 @@ class Outgoing(val uri: Uri, val meta: Meta)
  *   R accepts only if it was touched in the last 20 s.   Both accept; Nearby encrypts the link.
  *   S -> R  'S' proof   (HMAC of the link's auth token, keyed by the tap secret)
  *   R -> S  'R' proof   (same, other label)         S now knows it reached the phone it touched
- *   S -> R  'M' name, size, type, then the file.
+ *   For each file:  S -> R  'B' slot (which of how many, batch bytes), 'M' name/size/type, then the bytes.
+ *   S waits for each payload to finish before starting the next one, so nothing overlaps on the wire.
+ *
+ * Failures are split in two. [Out.failed] is a dead end (the radio cannot work at all: no Play services), which
+ * the person has to act on. [Out.retry] is everything else, and is expected: Nearby refuses calls that arrive
+ * while it is still tearing the last one down, so the app recovers and tries again instead of ending the attempt.
  */
 class Courier(context: Context, private val out: Out) {
 
     interface Out {
-        /** Sender only: both proofs passed, bytes are flowing. */
-        fun outbound()
-        /** Receiver only: the sender's proof passed and it told us what is coming. */
-        fun meta(m: Meta)
-        fun progress(done: Long, total: Long)
-        fun received(file: Payload.File, m: Meta)
+        /** Sender only: file [index] of [count] is starting. */
+        fun outbound(index: Int, count: Int, name: String)
+        /** Receiver only: file [index] of [count] is announced, and the batch is [bytes] long in total. */
+        fun meta(m: Meta, index: Int, count: Int, bytes: Long)
+        fun progress(index: Int, done: Long, total: Long)
+        fun received(file: Payload.File, m: Meta, index: Int, bytes: Long)
         fun sent()
+        /** Recoverable: the app keeps the queue and tries again. */
+        fun retry(why: String)
+        /** Dead end: nothing will work until the person changes something. */
         fun failed(why: String)
     }
 
@@ -60,40 +71,62 @@ class Courier(context: Context, private val out: Out) {
     private var auth: ByteArray? = null
     private var peerOk = false
 
+    // receiving: what we are findable as, and whether discovery is already running
+    private var advertisingId: String? = null
+    private var discovering = false
+
     // sender
-    private var file: Outgoing? = null
+    private var files: List<Outgoing> = emptyList()
     private val found = HashMap<String, String>()   // endpoint name -> endpoint id
     private var requested = false
     private var filePayloadId = 0L
+    private var sendIndex = 0
 
     // receiver
+    private var slot: Slot? = null
     private var meta: Meta? = null
     private var incoming: Payload.File? = null
     private var incomingId = 0L
     private var incomingDone = false
+    private var receivedCount = 0
 
     // ---- entry points ------------------------------------------------------------------------------
 
     /** Be findable under [h]'s public id until a touch comes. */
     fun receive(h: Handshake) {
-        stop()
+        if (role == Role.RECEIVE && advertisingId == h.name) return   // already findable under this id
         role = Role.RECEIVE
         hand = h
-        client.startAdvertising(
-            h.name, SERVICE_ID, lifecycle,
-            AdvertisingOptions.Builder().setStrategy(strategy).build(),
-        ).addOnFailureListener { if (role == Role.RECEIVE) fail(RADIO_OFF) }
+        clearTransfer()
+        files = emptyList()
+        advertisingId = h.name
+        afterStop {
+            if (role != Role.RECEIVE) return@afterStop
+            client.startAdvertising(
+                h.name, SERVICE_ID, lifecycle,
+                AdvertisingOptions.Builder().setStrategy(strategy).build(),
+            ).addOnFailureListener { e -> if (role == Role.RECEIVE) radioFailed(e) }
+        }
     }
 
     /** Start looking for receivers now, so the connection can open the instant the touch tells us which one. */
-    fun discover(f: Outgoing) {
-        stop()
+    fun discover(batch: List<Outgoing>) {
+        files = batch
+        // Discovery does not carry the file list; only the tap does. So a second call while already looking is
+        // just an updated queue, not a reason to tear the radio down and race it.
+        if (role == Role.SEND && discovering) return
         role = Role.SEND
-        file = f
-        client.startDiscovery(
-            SERVICE_ID, finder,
-            DiscoveryOptions.Builder().setStrategy(strategy).build(),
-        ).addOnFailureListener { if (role == Role.SEND) fail(RADIO_OFF) }
+        clearTransfer()
+        discovering = true
+        afterStop {
+            if (role != Role.SEND) return@afterStop
+            client.startDiscovery(
+                SERVICE_ID, finder,
+                DiscoveryOptions.Builder().setStrategy(strategy).build(),
+            ).addOnFailureListener { e ->
+                if (role == Role.SEND) { discovering = false; radioFailed(e) }
+            }
+        }
     }
 
     /** The touch happened: [h] is the receiver we meant. */
@@ -105,13 +138,32 @@ class Courier(context: Context, private val out: Out) {
 
     fun stop() {
         role = Role.NONE
-        finished = false
-        hand = null; peer = null; auth = null; peerOk = false
-        file = null; found.clear(); requested = false; filePayloadId = 0L
-        meta = null; incoming = null; incomingId = 0L; incomingDone = false
+        discovering = false
+        advertisingId = null
+        files = emptyList()
+        clearTransfer()
         client.stopAdvertising()
         client.stopDiscovery()
         client.stopAllEndpoints()
+    }
+
+    private fun clearTransfer() {
+        finished = false
+        hand = null; peer = null; auth = null; peerOk = false
+        found.clear(); requested = false; filePayloadId = 0L; sendIndex = 0
+        slot = null; meta = null; incoming = null; incomingId = 0L; incomingDone = false; receivedCount = 0
+    }
+
+    /**
+     * Tear the previous radio state down *before* asking for the new one. Nearby answers a start that lands while
+     * a stop is still in flight with STATUS_OUT_OF_ORDER_API_CALL, which used to end the whole attempt.
+     */
+    private fun afterStop(block: () -> Unit) {
+        client.stopAdvertising().addOnCompleteListener {
+            client.stopAllEndpoints().addOnCompleteListener {
+                client.stopDiscovery().addOnCompleteListener { block() }
+            }
+        }
     }
 
     // ---- discovery (sender) ------------------------------------------------------------------------
@@ -133,7 +185,7 @@ class Courier(context: Context, private val out: Out) {
         val id = found[h.name] ?: return
         requested = true
         client.requestConnection("ember", id, lifecycle)
-            .addOnFailureListener { if (role == Role.SEND) fail("Couldn't reach it. Touch again.") }
+            .addOnFailureListener { e -> if (role == Role.SEND) radioFailed(e) }
     }
 
     // ---- the connection ----------------------------------------------------------------------------
@@ -153,16 +205,16 @@ class Courier(context: Context, private val out: Out) {
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
             if (endpointId != peer || finished) return
-            if (!result.status.isSuccess) { fail("The link was refused. Touch again."); return }
+            if (!result.status.isSuccess) { out.retry("The link was refused. Touch again."); return }
             if (role == Role.SEND) {
                 val h = hand; val a = auth
-                if (h == null || a == null) { fail("Lost the thread. Touch again."); return }
+                if (h == null || a == null) { out.retry("Lost the thread. Touch again."); return }
                 client.sendPayload(endpointId, Payload.fromBytes(Wire.proof(Wire.SENDER, h.secret, a)))
             }
         }
 
         override fun onDisconnected(endpointId: String) {
-            if (endpointId == peer && !finished && role != Role.NONE) fail("The other phone let go.")
+            if (endpointId == peer && !finished && role != Role.NONE) out.retry("The other phone let go.")
         }
     }
 
@@ -191,19 +243,20 @@ class Courier(context: Context, private val out: Out) {
             val mine = if (role == Role.SEND) filePayloadId else incomingId
             if (mine == 0L || update.payloadId != mine) return
             when (update.status) {
-                PayloadTransferUpdate.Status.IN_PROGRESS -> out.progress(update.bytesTransferred, update.totalBytes)
+                PayloadTransferUpdate.Status.IN_PROGRESS ->
+                    out.progress(sendIndex, update.bytesTransferred, update.totalBytes)
                 PayloadTransferUpdate.Status.SUCCESS -> {
-                    out.progress(update.totalBytes, update.totalBytes)
+                    out.progress(sendIndex, update.totalBytes, update.totalBytes)
                     if (role == Role.SEND) {
-                        finished = true
-                        out.sent()
+                        sendIndex++
+                        sendNext(endpointId)          // the next file starts only once this one is whole
                     } else {
                         incomingDone = true
                         tryFinish()
                     }
                 }
                 PayloadTransferUpdate.Status.FAILURE,
-                PayloadTransferUpdate.Status.CANCELED -> fail("It was interrupted. Touch again.")
+                PayloadTransferUpdate.Status.CANCELED -> out.retry("It was interrupted. Touch again.")
             }
         }
     }
@@ -218,58 +271,82 @@ class Courier(context: Context, private val out: Out) {
                     peerOk = true
                     client.sendPayload(from, Payload.fromBytes(Wire.proof(Wire.RECEIVER, h.secret, a)))
                 } else {
-                    fail("That wasn't the phone you touched.")
+                    out.failed("That wasn't the phone you touched.")
                 }
             }
             Wire.RECEIVER -> if (role == Role.SEND && !peerOk) {
                 if (Wire.checks(b, Wire.RECEIVER, h.secret, a)) {
                     peerOk = true
-                    sendFile(from)
+                    sendIndex = 0
+                    sendNext(from)
                 } else {
-                    fail("Another phone answered. Nothing was sent.")
+                    out.failed("Another phone answered. Nothing was sent.")
                 }
             }
+            Wire.SLOT -> if (role == Role.RECEIVE && peerOk) Slot.decode(b)?.let { slot = it }
             Wire.META -> if (role == Role.RECEIVE && peerOk && meta == null) {
                 val m = Meta.decode(b)
-                if (m == null) {
-                    fail("Couldn't read what was coming.")
+                val s = slot
+                if (m == null || s == null) {
+                    out.retry("Couldn't read what was coming.")
                 } else {
                     meta = m
-                    out.meta(m)
-                    tryFinish()
+                    out.meta(m, s.index, s.count, s.bytes)
                 }
             }
         }
     }
 
-    private fun sendFile(to: String) {
-        val f = file ?: run { fail("Nothing to send."); return }
+    private fun sendNext(to: String) {
+        if (sendIndex >= files.size) {
+            finished = true
+            out.sent()
+            return
+        }
+        val f = files[sendIndex]
         val pfd = try { ctx.contentResolver.openFileDescriptor(f.uri, "r") } catch (e: Exception) { null }
-        if (pfd == null) { fail("Couldn't read that file."); return }
+        if (pfd == null) { out.failed("Couldn't read ${f.meta.name}."); return }
         val payload = Payload.fromFile(pfd)
         filePayloadId = payload.id
+        client.sendPayload(to, Payload.fromBytes(Slot(sendIndex, files.size, files.sumOf { it.meta.size }).encode()))
         client.sendPayload(to, Payload.fromBytes(f.meta.encode()))
         client.sendPayload(to, payload)
-        out.outbound()
+        out.outbound(sendIndex, files.size, f.meta.name)
     }
 
     private fun tryFinish() {
         if (finished || role != Role.RECEIVE || !incomingDone) return
         val f = incoming ?: return
         val m = meta ?: return
-        finished = true
-        out.received(f, m)
+        val s = slot ?: return
+        receivedCount++
+        incoming = null; incomingDone = false; incomingId = 0L; meta = null
+        if (receivedCount >= s.count) finished = true
+        out.received(f, m, s.index, s.bytes)
     }
 
-    private fun fail(why: String) {
-        if (finished) return
-        finished = true
-        out.failed(why)
+    // ---- failures ----------------------------------------------------------------------------------
+
+    /**
+     * Nearby gives no way to know whether a failure is worth retrying, so this splits on the one thing that is
+     * certain: without Play services nothing on this radio can ever work. Everything else is treated as the
+     * transient thing it usually is, and the view model caps how many times in a row it will try.
+     */
+    private fun radioFailed(e: Exception) {
+        val code = (e as? ApiException)?.statusCode
+        when (code) {
+            CommonStatusCodes.API_NOT_CONNECTED,
+            CommonStatusCodes.SERVICE_MISSING,
+            CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED,
+            CommonStatusCodes.SERVICE_DISABLED -> out.failed(NO_PLAY_SERVICES)
+            ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR -> out.failed("Bluetooth is off. Turn it on and touch again.")
+            else -> out.retry("The radio stumbled. Trying again.")
+        }
     }
 
     companion object {
         const val SERVICE_ID = "com.ember.app.v1"
         const val TOUCH_WINDOW_MS = 20_000L
-        private const val RADIO_OFF = "Turn on Bluetooth and Wi-Fi, then touch again."
+        private const val NO_PLAY_SERVICES = "Google Play services is missing or out of date."
     }
 }

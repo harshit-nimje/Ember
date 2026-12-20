@@ -32,12 +32,12 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) takeShare(intent)
         setContent { EmberTheme { Root(vm) } }
 
-        // NFC reader mode is on only while a file is queued and this screen is in front. Leaving the screen
+        // NFC reader mode is on only while a batch is queued and this screen is in front. Leaving the screen
         // cancels the collector, and `finally` switches the reader off with it.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 try {
-                    vm.phase.map { it is Phase.Queued }.distinctUntilChanged().collect { reading ->
+                    vm.phase.map { it is Phase.Send && it.files.isNotEmpty() }.distinctUntilChanged().collect { reading ->
                         if (reading) readerOn() else readerOff()
                     }
                 } finally {
