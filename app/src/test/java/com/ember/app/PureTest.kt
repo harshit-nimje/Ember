@@ -28,8 +28,17 @@ class HandshakeTest {
         assertFalse(a.secret.contentEquals(b.secret))
     }
 
-    @Test fun theTapCarriesExactly23Bytes() {
-        assertEquals(1 + 6 + 16, Handshake.fresh().tapBytes().size)
+    @Test fun aCodeDerivedHandshakeSurvivesTheTap() {
+        // The receiver always arms with Code.handshake; the sender must be able to read what that sends.
+        val h = Code.handshake("K7M4QP")
+        val read = Apdu.read(Apdu.reply(h))
+        assertNotNull(read)
+        assertArrayEquals(h.secret, read!!.secret)
+        assertArrayEquals(h.id, read.id)
+    }
+
+    @Test fun theTapCarriesExactly39Bytes() {
+        assertEquals(1 + 6 + 32, Handshake.fresh().tapBytes().size)
     }
 
     @Test fun theSecretNeverAppearsInThePublicName() {

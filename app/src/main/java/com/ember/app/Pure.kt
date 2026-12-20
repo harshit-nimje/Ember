@@ -39,13 +39,13 @@ fun ByteArray.hex(): String = joinToString("") { "%02x".format(it.toInt() and 0x
 class Handshake(val id: ByteArray, val secret: ByteArray) {
     val name: String get() = id.hex()
 
-    /** The 23 bytes a tap returns: version, id, secret. */
+    /** The 39 bytes a tap returns: version, id, secret. */
     fun tapBytes(): ByteArray = byteArrayOf(VERSION) + id + secret
 
     companion object {
         const val VERSION: Byte = 1
         const val ID_LEN = 6
-        const val SECRET_LEN = 16
+        const val SECRET_LEN = 32   // must equal Code.secret().size: the receiver always arms with a code-derived secret
 
         fun fresh(rng: SecureRandom = SecureRandom()) = Handshake(
             ByteArray(ID_LEN).also { rng.nextBytes(it) },

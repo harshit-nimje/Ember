@@ -19,7 +19,7 @@ object Armed {
 
 /**
  * The receiving half of the tap. The sending phone runs NFC reader mode, SELECTs our AID, and we answer with
- * the one-time [Handshake]. NFC only ever carries those 23 bytes; the file goes over Nearby.
+ * the one-time [Handshake]. NFC only ever carries those 39 bytes; the file goes over Nearby.
  */
 class TapService : HostApduService() {
 

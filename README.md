@@ -35,7 +35,7 @@ Kotlin + Jetpack Compose, in the visual language of Still: black paper, Fraunces
   a dead end (no Google Play services, Bluetooth off) stops everything and offers "again" or "leave it".
 
 ## The tap
-NFC carries only 23 bytes: a version, a public id and a one-time secret (`Pure.kt`, `Handshake`). The file moves over Nearby Connections (BLE to find each other, then Wi-Fi Direct / hotspot for speed).
+NFC carries only 39 bytes: a version, a public id and a one-time secret (`Pure.kt`, `Handshake`). The file moves over Nearby Connections (BLE to find each other, then Wi-Fi Direct / hotspot for speed).
 
 A batch is one sender and one receiver at a time: both phones in send mode will not connect, because neither
 advertises or answers the tap.
