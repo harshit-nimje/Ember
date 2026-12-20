@@ -291,8 +291,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             // means the other phone is not armed (neutral, or sending too).
             val armed = reply != null && reply.size >= 2
             sad(
-                if (armed) "That phone isn't receiving. Pull its orb down."
-                else "The tap didn't land. Touch again."
+                withTrail(
+                    if (armed) "That phone isn't receiving. Pull its orb down."
+                    else "The tap didn't land. Touch again."
+                )
             )
             return
         }
@@ -376,8 +378,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private fun failedAttempt(why: String) {
         timeout?.cancel()
         disarm()
+        val said = withTrail(why)          // before stop(), which clears the stages behind it
         courier.stop()
-        sad(why)
+        sad(said)
         Live.end()
         _phase.value = resting()
         rearm()
@@ -541,8 +544,15 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         timeout?.cancel()
         disarm()
         Live.end()
+        val said = withTrail(why)
         courier.stop()
-        _phase.value = Phase.Lost(why, files)
+        _phase.value = Phase.Lost(said, files)
+    }
+
+    /** A failure carries the stages it reached, so the page explains itself instead of needing another guess. */
+    private fun withTrail(why: String): String {
+        val t = courier.trail()
+        return if (t.isEmpty()) why else why + "  (" + t + ")"
     }
 
     override fun onCleared() {

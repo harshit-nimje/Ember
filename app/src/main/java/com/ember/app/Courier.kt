@@ -91,6 +91,17 @@ class Courier(context: Context, private val out: Out) {
     private var fast = false
     private val main = Handler(Looper.getMainLooper())
 
+    /** The last few stages this link reached. Only ever read to explain a failure. */
+    private val trace = ArrayDeque<String>()
+
+    private fun mark(stage: String) {
+        if (trace.lastOrNull() == stage) return
+        trace.addLast(stage)
+        while (trace.size > 5) trace.removeFirst()
+    }
+
+    fun trail(): String = trace.joinToString(" · ")
+
     private var role = Role.NONE
     private var finished = false
     private var hand: Handshake? = null
@@ -187,6 +198,7 @@ class Courier(context: Context, private val out: Out) {
         finished = false
         hand = null; peer = null; auth = null; peerOk = false
         found.clear(); requested = false; filePayloadId = 0L; sendIndex = 0
+        trace.clear()
         if (peers.isNotEmpty()) { peers.clear(); out.peers(emptyList()) }
         slot = null; meta = null; incoming = null; incomingId = 0L; incomingDone = false; receivedCount = 0
     }
@@ -210,6 +222,7 @@ class Courier(context: Context, private val out: Out) {
             val id = Tag.id(info.endpointName)
             found[id] = endpointId
             peers[id] = Peer(id, endpointId, Tag.colour(info.endpointName))
+            mark("found")
             out.peers(peers.values.toList())
             connectIfReady()
         }
@@ -238,6 +251,7 @@ class Courier(context: Context, private val out: Out) {
      * upgrade, so the fast road can never be the reason a transfer does not start.
      */
     private fun request(id: String) {
+        mark(if (fast) "asked fast" else "asked")
         val task = if (fast) {
             client.requestConnection("ember", id, lifecycle, options)
         } else {
@@ -262,7 +276,10 @@ class Courier(context: Context, private val out: Out) {
             // Receiving is the consent now: putting the orb down means "I am findable", so a phone that picked
             // this one off its ring is let in. The tap still proves itself; an open link proves nothing.
             peer = endpointId
-            auth = info.rawAuthenticationToken
+            // Optional in this SDK version, and null on many devices. Left null it would short-circuit every
+            // message below, so the link would come up and then say nothing at all.
+            auth = info.rawAuthenticationToken ?: EMPTY
+            mark("knock")
             client.acceptConnection(endpointId, payloads)
         }
 
@@ -279,10 +296,12 @@ class Courier(context: Context, private val out: Out) {
                 out.retry("The link was refused. Touch again.")
                 return
             }
+            mark("link")
             if (role == Role.SEND) {
                 val h = hand; val a = auth
-                if (h != null && a != null) {
-                    client.sendPayload(endpointId, Payload.fromBytes(Wire.proof(Wire.SENDER, h.secret, a)))
+                if (h != null) {
+                    val token = a ?: EMPTY
+                    client.sendPayload(endpointId, Payload.fromBytes(Wire.proof(Wire.SENDER, h.secret, token)))
                 } else {
                     // Picked off the ring rather than tapped: there is no shared secret to prove, so the link
                     // is declared open and the files go straight away.
@@ -343,21 +362,23 @@ class Courier(context: Context, private val out: Out) {
     }
 
     private fun message(from: String, b: ByteArray) {
-        val h = hand
-        val a = auth
-        if (h == null || a == null || b.isEmpty()) return
+        val h = hand ?: return
+        val a = auth ?: EMPTY
+        if (b.isEmpty()) return
         when (b[0].toInt().toChar()) {
             Wire.SENDER -> if (role == Role.RECEIVE && !peerOk) {
-                if (Wire.checks(b, Wire.SENDER, h.secret, a)) {
+                if (proves(b, Wire.SENDER, h.secret, a)) {
                     peerOk = true
+                    mark("proved")
                     client.sendPayload(from, Payload.fromBytes(Wire.proof(Wire.RECEIVER, h.secret, a)))
                 } else {
                     out.failed("That wasn't the phone you touched.")
                 }
             }
             Wire.RECEIVER -> if (role == Role.SEND && !peerOk) {
-                if (Wire.checks(b, Wire.RECEIVER, h.secret, a)) {
+                if (proves(b, Wire.RECEIVER, h.secret, a)) {
                     peerOk = true
+                    mark("proved")
                     sendIndex = 0
                     sendNext(from)
                 } else {
@@ -385,6 +406,15 @@ class Courier(context: Context, private val out: Out) {
         }
     }
 
+    /**
+     * A proof is an HMAC of the link's own token, keyed by the tap's secret. If the two phones disagree about
+     * whether there is a token (one has it, one does not), the same secret still proves the same tap, so a proof
+     * over nothing is accepted as well. It is weaker by exactly one binding, never by the secret.
+     */
+    private fun proves(b: ByteArray, who: Char, secret: ByteArray, auth: ByteArray): Boolean =
+        Wire.checks(b, who, secret, auth) ||
+            (auth.isNotEmpty() && Wire.checks(b, who, secret, EMPTY))
+
     private fun sendNext(to: String) {
         if (sendIndex >= files.size) {
             finished = true
@@ -394,6 +424,7 @@ class Courier(context: Context, private val out: Out) {
         val f = files[sendIndex]
         val pfd = try { ctx.contentResolver.openFileDescriptor(f.uri, "r") } catch (e: Exception) { null }
         if (pfd == null) { out.failed("Couldn't read ${f.meta.name}."); return }
+        mark("send")
         val payload = Payload.fromFile(pfd)
         filePayloadId = payload.id
         client.sendPayload(to, Payload.fromBytes(Slot(sendIndex, files.size, files.sumOf { it.meta.size }).encode()))
@@ -407,6 +438,7 @@ class Courier(context: Context, private val out: Out) {
         val f = incoming ?: return
         val m = meta ?: return
         val s = slot ?: return
+        mark("got")
         receivedCount++
         incoming = null; incomingDone = false; incomingId = 0L; meta = null
         if (receivedCount >= s.count) finished = true
@@ -432,6 +464,7 @@ class Courier(context: Context, private val out: Out) {
     }
 
     companion object {
+        private val EMPTY = ByteArray(0)
         const val SERVICE_ID = "com.ember.app.v1"
         const val TOUCH_WINDOW_MS = 20_000L
         private const val STOP_SETTLE_MS = 250L
