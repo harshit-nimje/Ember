@@ -86,6 +86,9 @@ class Courier(context: Context, private val out: Out) {
         .setConnectionType(ConnectionType.DISRUPTIVE)
         .setDisruptiveUpgrade(true)
         .build()
+
+    /** Whether the next request asks for the fast road. The first attempt never does: see [request]. */
+    private var fast = false
     private val main = Handler(Looper.getMainLooper())
 
     private var role = Role.NONE
@@ -226,8 +229,21 @@ class Courier(context: Context, private val out: Out) {
         if (role != Role.SEND || requested) return
         requested = true
         hand = h
-        client.requestConnection("ember", endpointId, lifecycle, options)
-            .addOnFailureListener { e -> if (role == Role.SEND) radioFailed(e) }
+        request(endpointId)
+    }
+
+    /**
+     * Ask to connect. The first attempt is plain, because that is the path Nearby documents and the one that
+     * cannot be refused for asking too much. Only a refused link is retried as a disruptive (Wi-Fi Direct)
+     * upgrade, so the fast road can never be the reason a transfer does not start.
+     */
+    private fun request(id: String) {
+        val task = if (fast) {
+            client.requestConnection("ember", id, lifecycle, options)
+        } else {
+            client.requestConnection("ember", id, lifecycle)
+        }
+        task.addOnFailureListener { e -> if (role == Role.SEND) radioFailed(e) }
     }
 
     private fun connectIfReady() {
@@ -235,8 +251,7 @@ class Courier(context: Context, private val out: Out) {
         val h = hand ?: return
         val id = found[h.name] ?: return
         requested = true
-        client.requestConnection("ember", id, lifecycle, options)
-            .addOnFailureListener { e -> if (role == Role.SEND) radioFailed(e) }
+        request(id)
     }
 
     // ---- the connection ----------------------------------------------------------------------------
@@ -253,7 +268,17 @@ class Courier(context: Context, private val out: Out) {
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
             if (endpointId != peer || finished) return
-            if (!result.status.isSuccess) { out.retry("The link was refused. Touch again."); return }
+            if (!result.status.isSuccess) {
+                // One retry, and only to ask for the plain road instead of the fast one.
+                if (fast) {
+                    fast = false
+                    requested = false
+                    connectIfReady()
+                    return
+                }
+                out.retry("The link was refused. Touch again.")
+                return
+            }
             if (role == Role.SEND) {
                 val h = hand; val a = auth
                 if (h != null && a != null) {

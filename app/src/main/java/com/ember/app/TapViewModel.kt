@@ -360,7 +360,12 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         timeout?.cancel()
         timeout = viewModelScope.launch {
             delay(LINK_TIMEOUT_MS)
-            if (_phase.value is Phase.Linking) failedAttempt("No link. Touch again.")
+            if (_phase.value !is Phase.Linking) return@launch
+            // Which half failed: nothing on the radio at all, or a phone that was there but never answered.
+            failedAttempt(
+                if (_peers.value.isEmpty()) "No phone in range. Check Bluetooth and Wi-Fi."
+                else "That phone never answered. Touch again."
+            )
         }
     }
 

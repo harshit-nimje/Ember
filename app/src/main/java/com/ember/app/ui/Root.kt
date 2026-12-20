@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ember.app.Access
+import com.ember.app.BuildConfig
 import com.ember.app.Code
 import com.ember.app.Feel
 import com.ember.app.Fmt
@@ -510,6 +511,18 @@ fun Root(vm: TapViewModel) {
                     onLeave = { Feel.press(view); vm.leave() },
                 )
             }
+        }
+
+        // The build and what it can see, in the corner. Small enough to ignore, exact enough to end an argument
+        // about which version is installed and whether discovery is finding anything.
+        if (phase !is Phase.NeedAccess) {
+            Text(
+                BuildConfig.VERSION_NAME + "  ·  " + (if (peers.isEmpty()) "alone" else "${peers.size} nearby"),
+                color = p.ink.copy(alpha = .22f),
+                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.BottomEnd).systemBarsPadding()
+                    .padding(end = PagePad, bottom = 14.dp),
+            )
         }
 
         // A newer Ember exists. It says so once, in the corner, and takes no for an answer.
