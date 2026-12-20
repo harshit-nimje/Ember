@@ -96,6 +96,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     /** The colour this phone shows up as in someone else's ring, and carries into its notification. */
     private val colour by lazy { Colour.of(app) }
 
+
     private var mode = Mode.NEUTRAL
     private var files: List<Outgoing> = emptyList()
     private var access = false
@@ -285,8 +286,16 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         val send = _phase.value as? Phase.Send ?: return
         if (send.files.isEmpty()) return
         val h = Apdu.read(reply)
-        // "Not found" means Ember answered but isn't armed: it is neutral, or sending too. Say what to do.
-        if (h == null) { sad("The other phone isn't listening. Pull its orb down."); return }
+        if (h == null) {
+            // Say which of the two it was: no answer at all is a tag that did not land, an answered "not found"
+            // means the other phone is not armed (neutral, or sending too).
+            val armed = reply != null && reply.size >= 2
+            sad(
+                if (armed) "That phone isn't receiving. Pull its orb down."
+                else "The tap didn't land. Touch again."
+            )
+            return
+        }
         _phase.value = Phase.Linking(true, send.files)
         startTimeout()
         courier.touched(h)

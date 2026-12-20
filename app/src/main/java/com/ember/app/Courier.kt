@@ -120,10 +120,17 @@ class Courier(context: Context, private val out: Out) {
     /** Be findable under [h]'s public id, in [colour], until a touch comes. */
     fun receive(h: Handshake, colour: Int) {
         val name = Tag.encode(h.name, colour)
-        if (role == Role.RECEIVE && advertisingId == name) return   // already findable under this id
+        if (role == Role.RECEIVE && advertisingId == name) {
+            // Already findable under this id, so the radio is left alone; only the secret is new, and it has to
+            // be adopted or this side would check the next proof against the old one and refuse the sender.
+            hand = h
+            return
+        }
         role = Role.RECEIVE
-        hand = h
         clearTransfer()
+        // After the reset, not before: clearTransfer() wipes hand, and without it this side cannot check the
+        // sender's proof or answer with its own, so the link sits there until the sender gives up.
+        hand = h
         files = emptyList()
         advertisingId = name
         afterStop {

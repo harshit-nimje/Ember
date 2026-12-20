@@ -52,6 +52,7 @@ class Handshake(val id: ByteArray, val secret: ByteArray) {
             ByteArray(SECRET_LEN).also { rng.nextBytes(it) },
         )
 
+
         fun parse(tap: ByteArray): Handshake? {
             if (tap.size != 1 + ID_LEN + SECRET_LEN || tap[0] != VERSION) return null
             return Handshake(tap.copyOfRange(1, 1 + ID_LEN), tap.copyOfRange(1 + ID_LEN, tap.size))

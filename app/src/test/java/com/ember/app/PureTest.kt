@@ -487,3 +487,4 @@ class VersionTest {
         assertFalse(Version.newer("nightly", "0.7"))
     }
 }
+
