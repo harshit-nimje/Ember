@@ -115,7 +115,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         lookForNewer()
         // The receiving phone learns of a touch from the NFC service, which lives outside any screen.
         viewModelScope.launch {
-            Armed.touches.drop(1).collect { if (mode == Mode.RECEIVE && _phase.value is Phase.Receive) touchedAsReceiver() }
+            Armed.touches.drop(1).collect {
+                val p = _phase.value
+                // A second touch while still linking is the sender retrying: accept it and restart the clock.
+                if (mode == Mode.RECEIVE && (p is Phase.Receive || (p is Phase.Linking && !p.sending))) touchedAsReceiver()
+            }
         }
     }
 
@@ -330,8 +334,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     // ---- receiving ---------------------------------------------------------------------------------
 
     private fun touchedAsReceiver() {
-        disarm()          // taken: nobody else can touch this handshake
-        _phase.value = Phase.Linking(false, emptyList())
+        // Do NOT disarm here. The tap has to be idempotent: if the sender's reply was lost or the reader fired
+        // twice, the retry must get the same handshake back, not "not found". Courier takes only the first
+        // connection (peer != null rejects the rest), so a second phone still cannot cut in. The handshake is
+        // withdrawn once bytes actually start moving (see [meta]) or the attempt ends.
+        if (_phase.value !is Phase.Linking) _phase.value = Phase.Linking(false, emptyList())
         startTimeout()
     }
 
@@ -448,6 +455,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     override fun meta(m: Meta, index: Int, count: Int, bytes: Long) {
         timeout?.cancel()
         tries = 0
+        disarm()          // the link is proven and bytes are coming: now nobody else can touch this handshake
         if (index == 0) {
             meter.reset()
             startedAt = SystemClock.elapsedRealtime()

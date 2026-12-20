@@ -106,18 +106,26 @@ class MainActivity : ComponentActivity() {
         NfcAdapter.getDefaultAdapter(this)?.disableReaderMode(this)
     }
 
-    /** Runs on an NFC thread: ask the other phone for its handshake, then hand the answer to the main thread. */
+    /**
+     * Runs on an NFC thread: ask the other phone for its handshake, then hand the answer to the main thread.
+     * A phone-to-phone read is flaky for the first few hundred ms (field settling, tag briefly lost), so one
+     * failed or garbled read must not be the answer: retry a few times inside the same touch before reporting.
+     */
     private fun onTag(tag: Tag) {
         val iso = IsoDep.get(tag) ?: return
-        val reply = try {
-            iso.connect()
-            iso.timeout = 2000
-            iso.transceive(Apdu.select())
-        } catch (e: Exception) {
-            null
-        } finally {
-            try { iso.close() } catch (e: Exception) { }
+        var reply: ByteArray? = null
+        for (attempt in 0 until 4) {
+            reply = try {
+                if (!iso.isConnected) iso.connect()
+                iso.timeout = 3000
+                iso.transceive(Apdu.select())
+            } catch (e: Exception) {
+                null
+            }
+            if (Apdu.read(reply) != null) break          // a clean handshake: done
+            try { Thread.sleep(80) } catch (e: InterruptedException) { break }
         }
+        try { iso.close() } catch (e: Exception) { }
         runOnUiThread { vm.tapped(reply) }
     }
 }
