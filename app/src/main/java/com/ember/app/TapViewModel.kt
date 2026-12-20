@@ -82,6 +82,14 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _peers = MutableStateFlow<List<Peer>>(emptyList())
     val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
 
+    /**
+     * The six characters this phone is offering while it listens, or null when it is not offering any (it is
+     * sending, or the handshake came from somewhere else). The code and the tap carry the same secret: whoever
+     * types it can link, and the proof is the same proof.
+     */
+    private val _code = MutableStateFlow<String?>(null)
+    val code: StateFlow<String?> = _code.asStateFlow()
+
     private val courier = Courier(app, this)
     private val meter = SpeedMeter()
 
@@ -150,7 +158,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         // the process open, so nothing is stopped here. Idle listening, though, has no reason to run.
         if (busy()) return
         when (_phase.value) {
-            is Phase.Neutral, is Phase.Receive, is Phase.Send -> { courier.stop(); Armed.handshake = null }
+            is Phase.Neutral, is Phase.Receive, is Phase.Send -> { courier.stop(); disarm() }
             else -> {}
         }
     }
@@ -177,7 +185,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         rearmJob?.cancel()
         tries = 0
         courier.stop()
-        Armed.handshake = null
+        disarm()
         _phase.value = resting()
         syncRadio()
     }
@@ -186,7 +194,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         timeout?.cancel()
         rearmJob?.cancel()
         courier.stop()
-        Armed.handshake = null
+        disarm()
         sadJob?.cancel()
         _sad.value = null
         Live.end()
@@ -204,7 +212,13 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     private fun arm() {
-        val h = Armed.handshake ?: Handshake.fresh().also { Armed.handshake = it }
+        val h = Armed.handshake ?: run {
+            // One code per arming, and the handshake's secret is derived from it, so the tap and the code are
+            // the same promise: either one proves the link, and neither is stronger than the other.
+            val c = Code.fresh()
+            _code.value = c
+            Code.handshake(c).also { Armed.handshake = it }
+        }
         courier.receive(h, colour)
     }
 
@@ -215,6 +229,12 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     private fun busy() = _phase.value is Phase.Linking || _phase.value is Phase.Moving
+
+    /** Nothing is being offered any more: no tap, no code. */
+    private fun disarm() {
+        Armed.handshake = null
+        _code.value = null
+    }
 
     // ---- sending -----------------------------------------------------------------------------------
 
@@ -282,10 +302,24 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         courier.linkTo(p.endpointId)
     }
 
+    /**
+     * A phone in the ring was tapped and the code it is showing was typed in: link to it and prove the link with
+     * that code. A phone that is not the one showing it cannot answer the proof, so nothing is sent to it.
+     */
+    fun linkWithCode(p: Peer, typed: String) {
+        val send = _phase.value as? Phase.Send ?: return
+        if (busy()) return
+        if (send.files.isEmpty()) { say("Pick something to send first."); return }
+        val code = Code.read(typed) ?: run { sad("That is not six letters and numbers."); return }
+        _phase.value = Phase.Linking(true, send.files)
+        startTimeout()
+        courier.linkTo(p.endpointId, Code.handshake(code))
+    }
+
     // ---- receiving ---------------------------------------------------------------------------------
 
     private fun touchedAsReceiver() {
-        Armed.handshake = null          // taken: nobody else can touch this handshake
+        disarm()          // taken: nobody else can touch this handshake
         _phase.value = Phase.Linking(false, emptyList())
         startTimeout()
     }
@@ -327,7 +361,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
      */
     private fun failedAttempt(why: String) {
         timeout?.cancel()
-        Armed.handshake = null
+        disarm()
         courier.stop()
         sad(why)
         Live.end()
@@ -491,7 +525,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     override fun failed(why: String) {
         timeout?.cancel()
-        Armed.handshake = null
+        disarm()
         Live.end()
         courier.stop()
         _phase.value = Phase.Lost(why, files)
@@ -500,7 +534,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     override fun onCleared() {
         Live.end()
         courier.stop()
-        Armed.handshake = null
+        disarm()
         super.onCleared()
     }
 

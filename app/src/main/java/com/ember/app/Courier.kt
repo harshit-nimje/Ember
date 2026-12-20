@@ -11,7 +11,9 @@ import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionOptions
 import com.google.android.gms.nearby.connection.ConnectionResolution
+import com.google.android.gms.nearby.connection.ConnectionType
 import com.google.android.gms.nearby.connection.ConnectionsStatusCodes
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
 import com.google.android.gms.nearby.connection.DiscoveryOptions
@@ -70,6 +72,20 @@ class Courier(context: Context, private val out: Out) {
     private val ctx = context.applicationContext
     private val client = Nearby.getConnectionsClient(ctx)
     private val strategy = Strategy.P2P_POINT_TO_POINT
+
+    /**
+     * Ask for the fast road. [ConnectionType.DISRUPTIVE] lets Nearby use Wi-Fi Direct, which is the one that
+     * moves bytes, at the cost of possibly dropping the phone's other Wi-Fi links while it runs; BALANCED (the
+     * default) decides for itself and more often settles for Bluetooth or a plain LAN. [setDisruptiveUpgrade]
+     * then lets a link that started slow be upgraded mid-transfer instead of living with the first choice.
+     *
+     * This is a request, not a guarantee: Nearby still picks what the two radios and the OS allow, so the only
+     * real answer to "is it faster" is two phones and a stopwatch.
+     */
+    private val options = ConnectionOptions.Builder()
+        .setConnectionType(ConnectionType.DISRUPTIVE)
+        .setDisruptiveUpgrade(true)
+        .build()
     private val main = Handler(Looper.getMainLooper())
 
     private var role = Role.NONE
@@ -195,11 +211,15 @@ class Courier(context: Context, private val out: Out) {
         }
     }
 
-    /** The person tapped a phone in the ring. There is no tap to prove, so the link is open (see [Wire.OPEN]). */
-    fun linkTo(endpointId: String) {
+    /**
+     * The person tapped a phone in the ring. With [h] the link is proven with the code behind it, exactly as a
+     * tap proves itself; without it there is nothing to prove and the link is open (see [Wire.OPEN]).
+     */
+    fun linkTo(endpointId: String, h: Handshake? = null) {
         if (role != Role.SEND || requested) return
         requested = true
-        client.requestConnection("ember", endpointId, lifecycle)
+        hand = h
+        client.requestConnection("ember", endpointId, lifecycle, options)
             .addOnFailureListener { e -> if (role == Role.SEND) radioFailed(e) }
     }
 
@@ -208,7 +228,7 @@ class Courier(context: Context, private val out: Out) {
         val h = hand ?: return
         val id = found[h.name] ?: return
         requested = true
-        client.requestConnection("ember", id, lifecycle)
+        client.requestConnection("ember", id, lifecycle, options)
             .addOnFailureListener { e -> if (role == Role.SEND) radioFailed(e) }
     }
 

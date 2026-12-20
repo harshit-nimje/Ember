@@ -396,6 +396,71 @@ class TagTest {
         assertEquals("", Tag.id(""))
         assertEquals(0xFF8E9CFF.toInt(), Tag.colour(""))
     }
+
+    // ---- the code -----------------------------------------------------------------------------------
+
+    @Test fun aFreshCodeIsSixCharactersOfTheAlphabet() {
+        repeat(200) {
+            val c = Code.fresh()
+            assertEquals(Code.LEN, c.length)
+            assertTrue(c.all { it in Code.ALPHABET })
+        }
+    }
+
+    @Test fun theAlphabetHasNoLookalikes() {
+        // 0/O and 1/I are the two pairs people mistype off another screen.
+        assertFalse('0' in Code.ALPHABET)
+        assertFalse('O' in Code.ALPHABET)
+        assertFalse('1' in Code.ALPHABET)
+        assertFalse('I' in Code.ALPHABET)
+        assertEquals(32, Code.ALPHABET.length)
+    }
+
+    @Test fun whatWasTypedIsForgivenAboutCaseSpacesAndDashes() {
+        assertEquals("K7M4QP", Code.read("k7m4qp"))
+        assertEquals("K7M4QP", Code.read(" K7M 4QP "))
+        assertEquals("K7M4QP", Code.read("K7M-4QP"))
+    }
+
+    @Test fun anythingThatIsNotACodeIsRefused() {
+        assertNull(Code.read(""))
+        assertNull(Code.read("K7M4Q"))          // five
+        assertNull(Code.read("K7M4QPP"))        // seven
+        assertNull(Code.read("K7M4QO"))         // O is not in the alphabet
+        assertNull(Code.read("K7M4Q0"))         // nor is zero
+        assertNull(Code.read("K7M4Q!"))
+    }
+
+    @Test fun theSameCodeGivesTheSameSecretAndDifferentCodesDoNot() {
+        assertArrayEquals(Code.secret("K7M4QP"), Code.secret("K7M4QP"))
+        assertFalse(Code.secret("K7M4QP").contentEquals(Code.secret("K7M4QQ")))
+        assertEquals(32, Code.secret("K7M4QP").size)
+        // Domain-separated from a tap's secret, so a code and a tap can never collide by accident.
+        assertFalse(Code.secret("K7M4QP").contentEquals(Code.secret("K7M4QP").reversedArray()))
+    }
+
+    @Test fun theCodeProvesTheLinkTheWayATapDoes() {
+        val typed = Code.read("k7m 4qp")!!
+        val sender = Code.handshake(typed)
+        val receiver = Code.handshake(typed)
+        val auth = ByteArray(16) { it.toByte() }
+        // Different ids, same secret: the code is what is proven, not the id.
+        assertFalse(sender.name == receiver.name)
+        val s = Wire.proof(Wire.SENDER, sender.secret, auth)
+        val r = Wire.proof(Wire.RECEIVER, receiver.secret, auth)
+        assertTrue(Wire.checks(s, Wire.SENDER, receiver.secret, auth))
+        assertTrue(Wire.checks(r, Wire.RECEIVER, sender.secret, auth))
+    }
+
+    @Test fun aWrongCodeCannotProveTheLink() {
+        val auth = ByteArray(16) { it.toByte() }
+        val proof = Wire.proof(Wire.SENDER, Code.handshake("K7M4QP").secret, auth)
+        assertFalse(Wire.checks(proof, Wire.SENDER, Code.handshake("K7M4QQ").secret, auth))
+    }
+
+    @Test fun theCodeIsGroupedForReadingOutLoud() {
+        assertEquals("K7M 4QP", Code.spoken("K7M4QP"))
+    }
 }
 
 /** Which release is newer. Tags carry a build suffix, and 0.10 must not look older than 0.9. */

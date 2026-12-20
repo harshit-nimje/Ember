@@ -15,6 +15,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -46,6 +49,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -57,6 +61,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -64,6 +70,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ember.app.Access
+import com.ember.app.Code
 import com.ember.app.Feel
 import com.ember.app.Fmt
 import com.ember.app.Heat
@@ -146,6 +153,12 @@ fun Root(vm: TapViewModel) {
     val newer by vm.newer.collectAsStateWithLifecycle()
     val view = LocalView.current
     val ctx = LocalContext.current
+
+    // The code panel: the last resort, and the only road for a phone with no NFC. [typed] is what the sender
+    // has entered, kept here so an orb tapped afterwards links with that code instead of openly.
+    val code by vm.code.collectAsStateWithLifecycle()
+    var pair by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf("") }
 
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val ok = Access.granted(ctx)
@@ -428,7 +441,13 @@ fun Root(vm: TapViewModel) {
                         }
                         .size(64.dp)
                         .pointerInput(peer.endpointId) {
-                            detectTapGestures { Feel.press(view); vm.link(peer) }
+                            detectTapGestures {
+                                Feel.press(view)
+                                // With a code typed, the orb tap proves the link with it; without one it is
+                                // the open link the ring has always been.
+                                val c = Code.read(typed)
+                                if (c != null) vm.linkWithCode(peer, c) else vm.link(peer)
+                            }
                         }
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
@@ -439,6 +458,34 @@ fun Root(vm: TapViewModel) {
                     }
                 }
             }
+        }
+
+        // The corner of last resort. The tap and the ring come first; this is the quiet third road, for a phone
+        // with no NFC and for anyone who wants to be sure of the orb they picked.
+        if ((phase is Phase.Receive || phase is Phase.Send) && !pair) {
+            Text(
+                "no NFC? use a code",
+                color = p.ink.copy(alpha = .22f),
+                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 14.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .systemBarsPadding()
+                    .padding(end = PagePad, bottom = 16.dp)
+                    .pointerInput(Unit) { detectTapGestures { Feel.press(view); pair = true } },
+            )
+        }
+
+        if (pair) {
+            PairSheet(
+                code = code,
+                typed = typed,
+                onTyped = { typed = it },
+                onClose = { Feel.press(view); pair = false; typed = "" },
+            )
+        }
+        // Linking, moving or finishing closes the panel: it belongs to the moment before a link, not after one.
+        LaunchedEffect(phase::class) {
+            if (phase !is Phase.Receive && phase !is Phase.Send) { pair = false; typed = "" }
         }
 
         AnimatedContent(
@@ -733,6 +780,75 @@ private fun LostPage(l: Phase.Lost, onAgain: () -> Unit, onLeave: () -> Unit) {
 // =====================================================================================================
 // Small pieces
 // =====================================================================================================
+
+/**
+ * Six characters, and nothing else. In receive mode this phone is the one showing them; in send mode it is the
+ * one typing them, and then the orb tapped in the ring is proven with that code before a byte moves.
+ */
+@Composable
+private fun PairSheet(
+    code: String?,
+    typed: String,
+    onTyped: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(p.paper.copy(alpha = .97f))
+            .pointerInput(Unit) { detectTapGestures { } }
+            .systemBarsPadding()
+            .padding(horizontal = PagePad)
+    ) {
+        Column(Modifier.align(Alignment.CenterStart)) {
+            Label(if (code != null) "on the other phone, type" else "type the code it shows")
+            Spacer(Modifier.height(20.dp))
+            if (code != null) {
+                Big(Code.spoken(code))
+                Spacer(Modifier.height(16.dp))
+                Hint("This phone is listening. It dies when the orb moves.")
+            } else {
+                BasicTextField(
+                    value = typed,
+                    onValueChange = { raw ->
+                        onTyped(raw.uppercase().filter { it.isLetterOrDigit() }.take(Code.LEN))
+                    },
+                    textStyle = TextStyle(
+                        color = p.ink, fontFamily = Type.serif(300), fontWeight = FontWeight(300),
+                        fontSize = 44.sp, letterSpacing = (.14).em,
+                    ),
+                    cursorBrush = SolidColor(p.accent),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                        keyboardType = KeyboardType.Ascii,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        if (typed.isEmpty()) {
+                            Text(
+                                "······", color = p.ink.copy(alpha = .16f), fontSize = 44.sp,
+                                fontFamily = Type.serif(300),
+                            )
+                        }
+                        inner()
+                    },
+                )
+                Spacer(Modifier.height(16.dp))
+                Hint("Then tap its orb. The code is what proves which phone it is.")
+            }
+        }
+        Text(
+            "close",
+            color = p.accent,
+            fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 22.sp,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(vertical = 12.dp)
+                .pointerInput(Unit) { detectTapGestures { onClose() } },
+        )
+    }
+}
 
 @Composable
 private fun Bottom(content: @Composable () -> Unit) {
