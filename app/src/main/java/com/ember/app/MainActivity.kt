@@ -64,11 +64,29 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.onResume()
+        swallowStrayTags()
     }
 
     override fun onPause() {
         vm.onPause()
+        try { NfcAdapter.getDefaultAdapter(this)?.disableForegroundDispatch(this) } catch (e: Exception) { }
         super.onPause()
+    }
+
+    /**
+     * Without this, a phone that is not in reader mode (the receiver, or a sender with nothing queued) still
+     * polls, sees the other phone as a tag, and Android pops "no supported apps for this NFC tag". Claiming
+     * tags in the foreground sends them to us (and onNewIntent ignores them) instead of that dialog. Reader mode
+     * on a sending phone still takes precedence, and card emulation on the receiver is unaffected.
+     */
+    private fun swallowStrayTags() {
+        val nfc = NfcAdapter.getDefaultAdapter(this) ?: return
+        val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0)
+        val pi = android.app.PendingIntent.getActivity(
+            this, 0, Intent(this, javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), flags,
+        )
+        try { nfc.enableForegroundDispatch(this, pi, null, null) } catch (e: Exception) { }
     }
 
     /** "Share → Ember" from another app: one file, or several at once (Gallery and Files share many). */
