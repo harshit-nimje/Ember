@@ -1,0 +1,35 @@
+package com.ember.app
+
+import android.nfc.cardemulation.HostApduService
+import android.os.Bundle
+import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+
+/**
+ * What the receiving phone is offering right now. Null means "not armed": a reader that touches us gets
+ * "not found" and nothing happens. The view model arms this while the app is open and idle, and disarms it
+ * the moment a touch is taken, so a second phone cannot cut in.
+ */
+object Armed {
+    @Volatile var handshake: Handshake? = null
+
+    /** Time (elapsedRealtime) of the last touch that was answered. The view model watches it; the courier uses it. */
+    val touches = MutableStateFlow(0L)
+}
+
+/**
+ * The receiving half of the tap. The sending phone runs NFC reader mode, SELECTs our AID, and we answer with
+ * the one-time [Handshake]. NFC only ever carries those 23 bytes; the file goes over Nearby.
+ */
+class TapService : HostApduService() {
+
+    override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
+        if (commandApdu == null || !Apdu.isSelect(commandApdu)) return Apdu.UNSUPPORTED
+        val h = Armed.handshake ?: return Apdu.NOT_FOUND
+        // Stamp the touch *before* the reply leaves, so by the time the sender connects we already expect it.
+        Armed.touches.value = SystemClock.elapsedRealtime()
+        return Apdu.reply(h)
+    }
+
+    override fun onDeactivated(reason: Int) {}
+}

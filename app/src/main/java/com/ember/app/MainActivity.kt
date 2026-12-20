@@ -1,0 +1,112 @@
+package com.ember.app
+
+import android.content.Intent
+import android.net.Uri
+import android.nfc.NfcAdapter
+import android.nfc.Tag
+import android.nfc.tech.IsoDep
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.ember.app.ui.EmberTheme
+import com.ember.app.ui.Root
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+    private val vm: TapViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        Feel.init(this)
+        if (savedInstanceState == null) takeShare(intent)
+        setContent { EmberTheme { Root(vm) } }
+
+        // NFC reader mode is on only while a file is queued and this screen is in front. Leaving the screen
+        // cancels the collector, and `finally` switches the reader off with it.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    vm.phase.map { it is Phase.Queued }.distinctUntilChanged().collect { reading ->
+                        if (reading) readerOn() else readerOff()
+                    }
+                } finally {
+                    readerOff()
+                }
+            }
+        }
+
+        // A transfer is the one time the screen must not go to sleep: the link lives and dies with this app.
+        lifecycleScope.launch {
+            vm.phase.map { it is Phase.Linking || it is Phase.Moving }.distinctUntilChanged().collect { busy ->
+                if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeShare(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.onResume()
+    }
+
+    override fun onPause() {
+        vm.onPause()
+        super.onPause()
+    }
+
+    /** "Share → Ember" from another app. */
+    private fun takeShare(i: Intent?) {
+        if (i?.action != Intent.ACTION_SEND) return
+        val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java) ?: return
+        vm.offer(uri)
+    }
+
+    // ---- the sending half of the tap -------------------------------------------------------------------
+
+    private fun readerOn() {
+        val nfc = NfcAdapter.getDefaultAdapter(this) ?: return
+        nfc.enableReaderMode(
+            this,
+            NfcAdapter.ReaderCallback { tag -> onTag(tag) },
+            NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
+                NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS,
+            null,
+        )
+    }
+
+    private fun readerOff() {
+        NfcAdapter.getDefaultAdapter(this)?.disableReaderMode(this)
+    }
+
+    /** Runs on an NFC thread: ask the other phone for its handshake, then hand the answer to the main thread. */
+    private fun onTag(tag: Tag) {
+        val iso = IsoDep.get(tag) ?: return
+        val reply = try {
+            iso.connect()
+            iso.timeout = 2000
+            iso.transceive(Apdu.select())
+        } catch (e: Exception) {
+            null
+        } finally {
+            try { iso.close() } catch (e: Exception) { }
+        }
+        runOnUiThread { vm.tapped(reply) }
+    }
+}
