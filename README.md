@@ -12,8 +12,10 @@ Kotlin + Jetpack Compose, in the visual language of Still: black paper, Fraunces
 - **Receive:** in receive mode, touch a phone that has files queued. They land in `Downloads/Ember`.
 - **Speed is heat.** The faster bytes move, the warmer the page glows and the heavier the numerals get.
 - **While bytes move**, the orb stops being an orb: it becomes a bead on a line, and the line is the batch.
-- **When something fails**, the orb sinks and drains of colour for a moment and the app keeps trying. Only a
-  dead end (no Google Play services, Bluetooth off) stops the attempt and offers "again" or "leave it".
+- **Nothing ends on its own.** A queued batch stays queued and the app keeps listening for as long as you are
+  in send mode. Pulling the orb down is the only way to cancel, and it works mid-transfer too.
+- **When an attempt fails**, the orb sinks and drains of colour for a moment and the queue is still there. Only
+  a dead end (no Google Play services, Bluetooth off) stops everything and offers "again" or "leave it".
 
 ## The tap
 NFC carries only 23 bytes: a version, a public id and a one-time secret (`Pure.kt`, `Handshake`). The file moves over Nearby Connections (BLE to find each other, then Wi-Fi Direct / hotspot for speed).

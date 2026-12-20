@@ -91,6 +91,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private var total = 0L
     private var tries = 0                     // consecutive recoverable failures
     private var timeout: Job? = null
+    private var rearmJob: Job? = null
     private var noteJob: Job? = null
     private var sadJob: Job? = null
 
@@ -122,17 +123,31 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         }
     }
 
-    /** Move the orb: this is the whole mode switch. */
+    /**
+     * Move the orb: this is the whole mode switch, and the only way a transfer ever ends. Nothing in this app
+     * gives up on its own; pulling the orb down is how you cancel, whether or not bytes are moving.
+     */
     fun setMode(m: Mode) {
-        if (busy()) return
+        if (busy()) cancelTransfer()
         if (mode == m) { syncRadio(); return }
         mode = m
         timeout?.cancel()
+        rearmJob?.cancel()
         tries = 0
         courier.stop()
         Armed.handshake = null
         _phase.value = resting()
         syncRadio()
+    }
+
+    private fun cancelTransfer() {
+        timeout?.cancel()
+        rearmJob?.cancel()
+        courier.stop()
+        Armed.handshake = null
+        sadJob?.cancel()
+        _sad.value = null
+        _phase.value = resting()
     }
 
     private fun syncRadio() {
@@ -233,19 +248,34 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         timeout?.cancel()
         timeout = viewModelScope.launch {
             delay(LINK_TIMEOUT_MS)
-            if (_phase.value is Phase.Linking) recover("No link. Touch again.")
+            if (_phase.value is Phase.Linking) failedAttempt("No link. Touch again.")
         }
     }
 
-    /** A recoverable failure: the queue survives, the orb goes sad for a moment, then it listens again. */
-    private fun recover(why: String) {
+    /**
+     * An attempt failed. Say it once, keep the queue, and go straight back to the same mode: the batch is still
+     * a package waiting to go, so the app keeps listening instead of deciding the attempt is over.
+     */
+    private fun failedAttempt(why: String) {
         timeout?.cancel()
         Armed.handshake = null
         courier.stop()
         sad(why)
-        if (busy() || _phase.value is Phase.Linking) _phase.value = resting()
-        viewModelScope.launch {
-            delay(RETRY_MS)
+        _phase.value = resting()
+        rearm()
+    }
+
+    /**
+     * Listening failed quietly (the radio would not start). Nothing has been attempted yet, so there is nothing
+     * to tell the person about: wait a little longer each time and try again, for as long as they are in this mode.
+     */
+    private fun rearm() {
+        if (!access || !resumed) return
+        rearmJob?.cancel()
+        tries++
+        val wait = minOf(MAX_BACKOFF_MS, BASE_BACKOFF_MS shl minOf(tries, 4))
+        rearmJob = viewModelScope.launch {
+            delay(wait)
             if (!busy() && _phase.value !is Phase.Lost) syncRadio()
         }
     }
@@ -299,10 +329,13 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         viewModelScope.launch {
             // The file is whole on this phone already; this copy puts it where the person can find it.
             val uri = withContext(Dispatchers.IO) { Files.save(getApplication<Application>(), file, m) }
+            // The orb may have been pulled down while this file was being saved: then this is no longer a
+            // transfer, and the page must not be replaced by a result nobody asked for.
+            if (_phase.value !is Phase.Moving) return@launch
             val count = (_phase.value as? Phase.Moving)?.count ?: (index + 1)
             val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
             if (uri == null) {
-                recover("Couldn't save ${m.name}.")
+                failedAttempt("Couldn't save ${m.name}.")
             } else if (index + 1 >= count) {
                 _phase.value = Phase.Done(
                     sending = false,
@@ -343,9 +376,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     override fun retry(why: String) {
-        tries++
-        if (tries > MAX_TRIES) { failed(why); return }
-        recover(why)
+        val attempting = _phase.value is Phase.Linking || _phase.value is Phase.Moving
+        if (attempting) failedAttempt(why) else rearm()
     }
 
     override fun failed(why: String) {
@@ -364,8 +396,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private companion object {
         const val LINK_TIMEOUT_MS = 15_000L
         const val CLOSE_GRACE_MS = 4_000L
-        const val RETRY_MS = 1_400L
+        const val BASE_BACKOFF_MS = 1_400L
+        const val MAX_BACKOFF_MS = 15_000L
         const val SAD_MS = 2_600L
-        const val MAX_TRIES = 3
     }
 }

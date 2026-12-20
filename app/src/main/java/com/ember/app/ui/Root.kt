@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -112,15 +113,30 @@ fun Root(vm: TapViewModel) {
     val density = LocalDensity.current
     val stopPx = remember(density) { with(density) { Stop.toPx() } }
     val sinkPx = remember(density) { with(density) { Sink.toPx() } }
+
+    // One value owns the orb's height. The finger writes it directly while dragging, and a single glide takes it
+    // to a stop when you let go. The jitter came from two owners: an animated base plus a drag offset, added
+    // together, so the same movement was applied twice and the two animations pulled against each other.
     val settle = when (phase) {
         is Phase.Receive -> stopPx
         is Phase.Send -> -stopPx
         else -> 0f
     }
-    val base by animateFloatAsState(settle, tween(460, easing = Soft), label = "mode")
-    var drag by remember { mutableFloatStateOf(0f) }
-    val movable = phase is Phase.Neutral || phase is Phase.Receive || phase is Phase.Send
-    val orbY = base + drag + (if (sad != null) sinkPx else 0f)
+    var orbY by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var glide by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(settle, glide, dragging) {
+        if (dragging) return@LaunchedEffect        // the finger is in charge; stop any glide mid-flight
+        animate(orbY, settle, tween(460, easing = Soft)) { v, _ -> orbY = v }
+    }
+
+    val sink by animateFloatAsState(if (sad != null) sinkPx else 0f, tween(700, easing = Soft), label = "sink")
+    val drawnY = orbY + sink
+
+    // The orb can be moved at any time except before the app is allowed to do anything, including mid-transfer:
+    // pulling it down is how a transfer is cancelled.
+    val movable = phase !is Phase.NeedAccess
 
     // ---- the stage: heat, the orb, the bloom ----------------------------------------------------------
 
@@ -215,7 +231,7 @@ fun Root(vm: TapViewModel) {
             .drawBehind {
                 val tint = lerp(p.accent, p.ember, heat)
                 val glow = if (sad != null) lerp(tint, Color(0xFF7C7C86), .65f) else tint
-                val at = Offset(size.width * .5f, size.height * .5f + orbY)
+                val at = Offset(size.width * .5f, size.height * .5f + drawnY)
 
                 drawRect(lerp(p.paper, p.warm, heat * .85f))
                 drawRect(
@@ -275,20 +291,22 @@ fun Root(vm: TapViewModel) {
             .pointerInput(movable, stopPx) {
                 if (!movable) return@pointerInput
                 detectVerticalDragGestures(
-                    onDragStart = { drag = 0f },
-                    onVerticalDrag = { _, dy -> drag += dy },
+                    onDragStart = { dragging = true },
+                    onVerticalDrag = { _, dy ->
+                        orbY = (orbY + dy).coerceIn(-stopPx * 1.8f, stopPx * 1.8f)
+                    },
                     onDragEnd = {
-                        val landed = base + drag
+                        dragging = false
                         vm.setMode(
                             when {
-                                landed < -stopPx * .5f -> Mode.SEND
-                                landed > stopPx * .5f -> Mode.RECEIVE
+                                orbY < -stopPx * .5f -> Mode.SEND
+                                orbY > stopPx * .5f -> Mode.RECEIVE
                                 else -> Mode.NEUTRAL
                             }
                         )
-                        drag = 0f
+                        glide++
                     },
-                    onDragCancel = { drag = 0f },
+                    onDragCancel = { dragging = false; glide++ },
                 )
             }
     ) {
@@ -296,7 +314,7 @@ fun Root(vm: TapViewModel) {
         Box(
             Modifier
                 .align(Alignment.Center)
-                .offset { IntOffset(0, orbY.roundToInt()) }
+                .offset { IntOffset(0, drawnY.roundToInt()) }
                 .size(220.dp)
                 .pointerInput(phase::class) {
                     detectTapGestures(
