@@ -69,6 +69,7 @@ import com.ember.app.Phase
 import com.ember.app.Progress
 import com.ember.app.TapViewModel
 import kotlinx.coroutines.delay
+import java.time.LocalTime
 import kotlin.math.roundToInt
 
 private val PagePad = 28.dp
@@ -81,6 +82,40 @@ private val Sink = 34.dp
 
 /** How long the orb takes to glide to a stop after you let go, in milliseconds. */
 private const val GlideMs = 460f
+
+/** How long each of the app's own thoughts stays on the page. */
+private const val BeatMs = 4600L
+
+/**
+ * What Ember thinks about while it waits to be told what to do. It opens by teaching the one gesture that
+ * matters, then it just talks to itself: the page should feel alive before you have done anything to it.
+ */
+private object Thoughts {
+    private val lines = listOf(
+        "yank on me",
+        "wanna send something?",
+        "can't wait to receive some tea",
+        "ohh, hi there",
+        "seems quiet here",
+        "do something",
+        "two phones, one tap",
+        "nothing here yet",
+        "i move things",
+        "got anything for me?",
+        "up is out, down is in",
+        "still here",
+    )
+
+    private fun greeting(): String = when (LocalTime.now().hour) {
+        in 5..11 -> "good morning"
+        in 12..16 -> "good afternoon"
+        in 17..21 -> "good evening"
+        else -> "still up?"
+    }
+
+    /** The instruction first, so the gesture is learnt once, then a shuffled deck that never repeats itself. */
+    fun deck(): List<String> = listOf("up to send, down to receive") + (lines + greeting()).shuffled()
+}
 
 /**
  * One page. A glow sits on it (the orb), and everything else is type. No lists of devices, no accept dialogs.
@@ -406,6 +441,16 @@ private fun AccessPage(onAllow: () -> Unit) {
 @Composable
 private fun ModePage(mode: Mode, line: String?, files: List<Outgoing>, onRemove: (Outgoing) -> Unit) {
     val p = LocalPalette.current
+
+    // Neutral is the only page with nothing to say, so it says something on its own.
+    val deck = remember { Thoughts.deck() }
+    var beat by remember { mutableIntStateOf(0) }
+    LaunchedEffect(mode) {
+        if (mode != Mode.NEUTRAL) return@LaunchedEffect
+        while (true) { delay(BeatMs); beat++ }
+    }
+    val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files)
+
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
         if (mode != Mode.NEUTRAL) {
             Text(
@@ -427,14 +472,14 @@ private fun ModePage(mode: Mode, line: String?, files: List<Outgoing>, onRemove:
                 }
             }
         }
-        Hint(line ?: defaultLine(mode, files), Modifier.align(Alignment.BottomStart).padding(bottom = 40.dp))
+        Hint(small, Modifier.align(Alignment.BottomStart).padding(bottom = 40.dp))
     }
 }
 
 private fun defaultLine(mode: Mode, files: List<Outgoing>): String = when (mode) {
-    Mode.NEUTRAL -> "Up to send. Down to receive."
-    Mode.RECEIVE -> "Touch a phone that has a file."
-    Mode.SEND -> if (files.isEmpty()) "Tap the glow to choose files." else "Touch the other phone."
+    Mode.NEUTRAL -> "up to send, down to receive"
+    Mode.RECEIVE -> "touch a phone that has a file"
+    Mode.SEND -> if (files.isEmpty()) "tap the glow to choose files" else "touch the other phone"
 }
 
 /** One queued file. Swipe it left to take it off the batch. */

@@ -129,7 +129,14 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
      */
     fun setMode(m: Mode) {
         if (busy()) cancelTransfer()
-        if (mode == m) { syncRadio(); return }
+        // Leaving send mode is a cancel, and a cancel leaves nothing behind: the next send starts clean.
+        val cancelledSend = mode == Mode.SEND && m != Mode.SEND
+        if (cancelledSend) files = emptyList()
+        if (mode == m && !cancelledSend) {
+            // Already here: nothing to re-arm, but a drag is deliberate, so it also dismisses a result page.
+            if (_phase.value is Phase.Done || _phase.value is Phase.Lost) _phase.value = resting()
+            return
+        }
         mode = m
         timeout?.cancel()
         rearmJob?.cancel()

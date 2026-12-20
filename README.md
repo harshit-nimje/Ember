@@ -13,7 +13,10 @@ Kotlin + Jetpack Compose, in the visual language of Still: black paper, Fraunces
 - **Speed is heat.** The faster bytes move, the warmer the page glows and the heavier the numerals get.
 - **While bytes move**, the orb stops being an orb: it becomes a bead on a line, and the line is the batch.
 - **Nothing ends on its own.** A queued batch stays queued and the app keeps listening for as long as you are
-  in send mode. Pulling the orb down is the only way to cancel, and it works mid-transfer too.
+  in send mode. Pulling the orb down is the only way to cancel, and it works mid-transfer too. Cancelling also
+  empties the queue, so the next send starts clean; from receive, pushing the orb up is the same cancel.
+- **While nothing is chosen**, the page talks to itself: one line at a time, teaching the gesture once and then
+  saying whatever it likes.
 - **When an attempt fails**, the orb sinks and drains of colour for a moment and the queue is still there. Only
   a dead end (no Google Play services, Bluetooth off) stops everything and offers "again" or "leave it".
 
