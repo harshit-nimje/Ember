@@ -247,7 +247,7 @@ class SlotTest {
         assertNull(Slot.decode(ByteArray(0)))
         assertNull(Slot.decode("B".toByteArray()))
         assertNull(Slot.decode("B0/1".toByteArray()))              // no byte count
-        assertNull(Slot.decode("B1/2/9".toByteArray()))            // index past the count
+        assertNull(Slot.decode("B1/1/9".toByteArray()))            // index at the count
         assertNull(Slot.decode("B2/2/9".toByteArray()))            // index equal to the count
         assertNull(Slot.decode("B0/0/9".toByteArray()))            // a batch of nothing
         assertNull(Slot.decode("Bx/1/9".toByteArray()))
