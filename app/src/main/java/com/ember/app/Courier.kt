@@ -2,6 +2,8 @@ package com.ember.app
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
@@ -63,6 +65,7 @@ class Courier(context: Context, private val out: Out) {
     private val ctx = context.applicationContext
     private val client = Nearby.getConnectionsClient(ctx)
     private val strategy = Strategy.P2P_POINT_TO_POINT
+    private val main = Handler(Looper.getMainLooper())
 
     private var role = Role.NONE
     private var finished = false
@@ -155,15 +158,15 @@ class Courier(context: Context, private val out: Out) {
     }
 
     /**
-     * Tear the previous radio state down *before* asking for the new one. Nearby answers a start that lands while
-     * a stop is still in flight with STATUS_OUT_OF_ORDER_API_CALL, which used to end the whole attempt.
+     * Tear the previous radio state down *before* asking for the new one, with a beat in between. Nearby answers
+     * a start that lands while a stop is still settling with STATUS_OUT_OF_ORDER_API_CALL, and that is what used
+     * to end the whole attempt the moment a file was picked.
      */
     private fun afterStop(block: () -> Unit) {
-        client.stopAdvertising().addOnCompleteListener {
-            client.stopAllEndpoints().addOnCompleteListener {
-                client.stopDiscovery().addOnCompleteListener { block() }
-            }
-        }
+        client.stopAdvertising()
+        client.stopAllEndpoints()
+        client.stopDiscovery()
+        main.postDelayed(block, STOP_SETTLE_MS)
     }
 
     // ---- discovery (sender) ------------------------------------------------------------------------
@@ -336,7 +339,6 @@ class Courier(context: Context, private val out: Out) {
         val code = (e as? ApiException)?.statusCode
         when (code) {
             CommonStatusCodes.API_NOT_CONNECTED,
-            CommonStatusCodes.SERVICE_MISSING,
             CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED,
             CommonStatusCodes.SERVICE_DISABLED -> out.failed(NO_PLAY_SERVICES)
             ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR -> out.failed("Bluetooth is off. Turn it on and touch again.")
@@ -347,6 +349,7 @@ class Courier(context: Context, private val out: Out) {
     companion object {
         const val SERVICE_ID = "com.ember.app.v1"
         const val TOUCH_WINDOW_MS = 20_000L
+        private const val STOP_SETTLE_MS = 250L
         private const val NO_PLAY_SERVICES = "Google Play services is missing or out of date."
     }
 }

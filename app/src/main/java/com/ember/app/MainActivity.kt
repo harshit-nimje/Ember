@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
     private fun takeShare(i: Intent?) {
         if (i?.action != Intent.ACTION_SEND) return
         val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java) ?: return
-        vm.offer(uri)
+        vm.add(listOf(uri))
     }
 
     // ---- the sending half of the tap -------------------------------------------------------------------
