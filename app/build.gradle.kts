@@ -4,6 +4,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// A real release key, if this build was given one. Without it the release is debug-signed, so a fork, a pull
+// request or a laptop with no secrets still builds something installable.
+val keyPath = System.getenv("KEYSTORE_PATH")
+val keyStoreFile = keyPath?.let { file(it) }?.takeIf { it.exists() }
+val keyStorePass = System.getenv("KEYSTORE_PASSWORD")
+val keyAliasName = System.getenv("KEY_ALIAS")
+val keyPass = System.getenv("KEY_PASSWORD")
+val realKey = keyStoreFile != null && !keyStorePass.isNullOrBlank() &&
+    !keyAliasName.isNullOrBlank() && !keyPass.isNullOrBlank()
+
 android {
     namespace = "com.ember.app"
     compileSdk = 36
@@ -12,8 +22,19 @@ android {
         applicationId = "com.ember.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6"
+        versionCode = 7
+        versionName = "0.7"
+    }
+
+    signingConfigs {
+        if (realKey) {
+            create("release") {
+                storeFile = keyStoreFile
+                storePassword = keyStorePass
+                keyAlias = keyAliasName
+                keyPassword = keyPass
+            }
+        }
     }
 
     buildTypes {
@@ -21,8 +42,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so the APK installs without setting up a keystore.
-            signingConfig = signingConfigs.getByName("debug")
+            // The real key when CI has one, so updates install over each other; otherwise the debug key, so the
+            // APK still installs on a machine that has no secrets.
+            signingConfig = signingConfigs.getByName(if (realKey) "release" else "debug")
         }
     }
     compileOptions {
@@ -30,7 +52,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true          // the update check needs this build's own version
+    }
 }
 
 dependencies {

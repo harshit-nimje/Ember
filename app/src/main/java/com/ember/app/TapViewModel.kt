@@ -74,6 +74,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _sad = MutableStateFlow<String?>(null)
     val sad: StateFlow<String?> = _sad.asStateFlow()
 
+    /** A newer release, if one exists and this phone has not been told to skip it. */
+    private val _newer = MutableStateFlow<Update.Found?>(null)
+    val newer: StateFlow<Update.Found?> = _newer.asStateFlow()
+
     /** Every phone visible around this one while sending: the ring you can pick from instead of tapping. */
     private val _peers = MutableStateFlow<List<Peer>>(emptyList())
     val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
@@ -99,10 +103,33 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private var sadJob: Job? = null
 
     init {
+        lookForNewer()
         // The receiving phone learns of a touch from the NFC service, which lives outside any screen.
         viewModelScope.launch {
             Armed.touches.drop(1).collect { if (mode == Mode.RECEIVE && _phase.value is Phase.Receive) touchedAsReceiver() }
         }
+    }
+
+    // ---- is there a newer one -----------------------------------------------------------------------
+
+    /** Asked once per launch. Failure is silence: no internet is the normal case, not an error to report. */
+    private fun lookForNewer() {
+        viewModelScope.launch {
+            val found = Update.latest(BuildConfig.VERSION_NAME) ?: return@launch
+            val skipped = getApplication<Application>()
+                .getSharedPreferences("ember", android.content.Context.MODE_PRIVATE)
+                .getString("skipped", null)
+            if (found.version != skipped) _newer.value = found
+        }
+    }
+
+    /** Not now: this version is never mentioned again, the next one still will be. */
+    fun skipUpdate() {
+        val v = _newer.value?.version ?: return
+        getApplication<Application>()
+            .getSharedPreferences("ember", android.content.Context.MODE_PRIVATE)
+            .edit().putString("skipped", v).apply()
+        _newer.value = null
     }
 
     // ---- lifecycle ---------------------------------------------------------------------------------

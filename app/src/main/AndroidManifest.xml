@@ -6,6 +6,10 @@
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <uses-feature android:name="android.hardware.nfc.hce" android:required="false" />
 
+    <!-- The only network use in the app: asking the repo whether a newer release exists. Transfers never
+         touch it. A phone with no internet simply never hears about an update. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- The transfer's own notification, and the foreground service that keeps it running when you leave. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />

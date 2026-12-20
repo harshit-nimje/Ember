@@ -46,6 +46,8 @@ Nearby encrypts the link but cannot know *which* phone you meant. So after conne
 
 ## What v1 is not
 - **Offline path only.** The server-brokered online path (walk away after the tap) is not built yet.
+- **One network call, for updates.** Once per launch Ember asks the repo whether a newer release exists and
+  offers it in the corner, with a "later" that is remembered. Nothing about a transfer ever leaves the phones.
 - **Needs Google Play services** (Nearby Connections).
 - **Android only.** iOS cannot take part in the tap, and has no ring to appear in.
 - **One peer at a time, app open on both phones.** Receiving does not work from the background.
@@ -53,8 +55,30 @@ Nearby encrypts the link but cannot know *which* phone you meant. So after conne
 - **No QR or pairing code yet.** The ring already covers phones without NFC, so the code is a third path
   rather than a fallback; it is not built.
 - **Compiles and its unit tests pass in CI, but it has not been run on a device.** The handshake, framing,
-  proofs, slots, batch offsets, ETA and the orb's release rules are covered (50 tests); the radio behaviour is
+  proofs, slots, batch offsets, ETA, version tags and the orb's release rules are covered (58 tests); the radio behaviour is
   not, and that is where the surprises live.
+
+## Signing
+
+Release builds are signed with a real key when CI has one, and with the debug key otherwise (so a fork, a PR
+or a laptop with no secrets still builds something installable). To give the repo its own permanent key:
+
+```bash
+keytool -genkeypair -v -keystore ember-release.jks -alias ember \
+  -keyalg RSA -keysize 4096 -validity 10000 -storepass 'YOUR-PASSWORD' -dname "CN=Ember, O=Ember, C=IN"
+```
+
+Then base64 it and add four repository secrets (`Settings → Secrets and variables → Actions`):
+
+| Secret | Value |
+| --- | --- |
+| `KEYSTORE_BASE64` | the `.jks`, base64-encoded |
+| `KEYSTORE_PASSWORD` | the `-storepass` you chose |
+| `KEY_ALIAS` | `ember` |
+| `KEY_PASSWORD` | the same as the store password (PKCS12 uses one password) |
+
+Keep `ember-release.jks` somewhere safe and out of the repo: losing it means future builds can no longer
+install over existing ones, and the app has to be uninstalled first.
 
 ## Build
 ```bash
@@ -68,6 +92,7 @@ The GitHub workflow runs the tests, builds the APK and attaches it to a release 
 - `Pure.kt` handshake, NFC framing, proofs, batch slots, speed and heat maths (plain JVM, tested)
 - `Courier.kt` Nearby transport, the proof exchange, the ring of peers
 - `TransferService.kt` the foreground service and the live notification
+- `Update.kt` asks the repo whether a newer release exists (the only network call)
 - `TapService.kt` receiving half of the tap (host card emulation)
 - `TapViewModel.kt` the state machine behind every screen
 - `ui/Root.kt` every screen; `ui/Theme.kt` and `Feel.kt` carried over from Still

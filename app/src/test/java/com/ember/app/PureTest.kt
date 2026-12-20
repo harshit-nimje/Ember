@@ -397,3 +397,28 @@ class TagTest {
         assertEquals(0xFF8E9CFF.toInt(), Tag.colour(""))
     }
 }
+
+/** Which release is newer. Tags carry a build suffix, and 0.10 must not look older than 0.9. */
+class VersionTest {
+    @Test fun theTagIsReadUpToTheBuildSuffix() {
+        assertEquals(listOf(0, 6), Version.parse("v0.6-b9"))
+        assertEquals(listOf(1, 0, 2), Version.parse("v1.0.2"))
+        assertEquals(emptyList<Int>(), Version.parse("nightly"))
+    }
+
+    @Test fun numbersCompareAsNumbers() {
+        assertTrue(Version.newer("v0.10", "0.9"))
+        assertFalse(Version.newer("v0.9", "0.10"))
+        assertTrue(Version.newer("v1", "0.99.99"))
+    }
+
+    @Test fun theSameVersionIsNotNewer() {
+        assertFalse(Version.newer("v0.7-b9", "0.7"))
+        assertFalse(Version.newer("0.7.0", "0.7"))
+    }
+
+    @Test fun rubbishIsNeverNewer() {
+        assertFalse(Version.newer("", "0.7"))
+        assertFalse(Version.newer("nightly", "0.7"))
+    }
+}

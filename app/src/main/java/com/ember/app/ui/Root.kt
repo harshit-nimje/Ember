@@ -2,6 +2,7 @@ package com.ember.app.ui
 
 import android.app.DownloadManager
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -142,6 +143,7 @@ fun Root(vm: TapViewModel) {
     val note by vm.note.collectAsStateWithLifecycle()
     val sad by vm.sad.collectAsStateWithLifecycle()
     val peers by vm.peers.collectAsStateWithLifecycle()
+    val newer by vm.newer.collectAsStateWithLifecycle()
     val view = LocalView.current
     val ctx = LocalContext.current
 
@@ -459,6 +461,44 @@ fun Root(vm: TapViewModel) {
                     ph,
                     onAgain = { Feel.press(view); vm.again() },
                     onLeave = { Feel.press(view); vm.leave() },
+                )
+            }
+        }
+
+        // A newer Ember exists. It says so once, in the corner, and takes no for an answer.
+        val fresh = newer
+        val calm = phase is Phase.Neutral || phase is Phase.Receive || phase is Phase.Send
+        if (fresh != null && calm) {
+            Column(
+                Modifier.align(Alignment.TopEnd).systemBarsPadding()
+                    .padding(top = 72.dp, end = PagePad),
+                horizontalAlignment = Alignment.End,
+            ) {
+                Text(
+                    "v" + fresh.version + " is out",
+                    color = p.accent,
+                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 16.sp,
+                    modifier = Modifier
+                        .pointerInput(fresh.url) {
+                            detectTapGestures {
+                                Feel.press(view)
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(fresh.url))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                        }
+                        .padding(vertical = 6.dp),
+                )
+                Text(
+                    "later",
+                    color = p.ink.copy(alpha = .3f),
+                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 14.sp,
+                    modifier = Modifier
+                        .pointerInput(fresh.version) { detectTapGestures { vm.skipUpdate() } }
+                        .padding(vertical = 4.dp),
                 )
             }
         }

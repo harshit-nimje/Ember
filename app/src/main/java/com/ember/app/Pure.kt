@@ -269,6 +269,28 @@ object Orb {
         !busy || (landing != Mode.NEUTRAL && landing != current)
 }
 
+/**
+ * Release tags look like "v0.6-b9": the numbers before the dash are the version, the rest is which build of it.
+ * Comparing numbers rather than strings is what stops 0.10 from looking older than 0.9.
+ */
+object Version {
+    fun parse(tag: String): List<Int> =
+        tag.trim().removePrefix("v").substringBefore('-')
+            .split('.').mapNotNull { it.toIntOrNull() }
+
+    fun newer(candidate: String, current: String): Boolean {
+        val a = parse(candidate)
+        if (a.isEmpty()) return false
+        val b = parse(current)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+}
+
 object Fmt {
     fun size(bytes: Long): String = when {
         bytes < 1_000_000L -> String.format(Locale.US, "%d KB", maxOf(1L, (bytes + 500) / 1000))
