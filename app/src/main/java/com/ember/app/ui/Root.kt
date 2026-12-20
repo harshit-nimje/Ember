@@ -7,7 +7,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -37,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -78,6 +78,9 @@ private val Stop = 104.dp
 
 /** How far it sinks when something fails. */
 private val Sink = 34.dp
+
+/** How long the orb takes to glide to a stop after you let go, in milliseconds. */
+private const val GlideMs = 460f
 
 /**
  * One page. A glow sits on it (the orb), and everything else is type. No lists of devices, no accept dialogs.
@@ -128,7 +131,16 @@ fun Root(vm: TapViewModel) {
 
     LaunchedEffect(settle, glide, dragging) {
         if (dragging) return@LaunchedEffect        // the finger is in charge; stop any glide mid-flight
-        animate(orbY, settle, tween(460, easing = Soft)) { v, _ -> orbY = v }
+        val from = orbY
+        if (from == settle) return@LaunchedEffect
+        val start = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val t = ((now - start) / 1_000_000f) / GlideMs
+            orbY = from + (settle - from) * Soft.transform(t.coerceIn(0f, 1f))
+            if (t >= 1f) break
+        }
+        orbY = settle
     }
 
     val sink by animateFloatAsState(if (sad != null) sinkPx else 0f, tween(700, easing = Soft), label = "sink")
