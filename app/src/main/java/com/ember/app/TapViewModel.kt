@@ -90,6 +90,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _code = MutableStateFlow<String?>(null)
     val code: StateFlow<String?> = _code.asStateFlow()
 
+    /** Where the link has got to, live (found, asked, knock, link). Shown under the word linking so a stall explains itself. */
+    private val _trail = MutableStateFlow("")
+    val trail: StateFlow<String> = _trail.asStateFlow()
+
     private val courier = Courier(app, this)
     private val meter = SpeedMeter()
 
@@ -547,6 +551,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         val attempting = _phase.value is Phase.Linking || _phase.value is Phase.Moving
         if (attempting) failedAttempt(why) else rearm()
     }
+
+    override fun stage(trail: String) { _trail.value = trail }
 
     override fun failed(why: String) {
         timeout?.cancel()

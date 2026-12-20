@@ -151,6 +151,7 @@ fun Root(vm: TapViewModel) {
     val note by vm.note.collectAsStateWithLifecycle()
     val sad by vm.sad.collectAsStateWithLifecycle()
     val peers by vm.peers.collectAsStateWithLifecycle()
+    val trail by vm.trail.collectAsStateWithLifecycle()
     val newer by vm.newer.collectAsStateWithLifecycle()
     val view = LocalView.current
     val ctx = LocalContext.current
@@ -502,7 +503,7 @@ fun Root(vm: TapViewModel) {
                 is Phase.Neutral -> ModePage(Mode.NEUTRAL, sad ?: note, emptyList(), {})
                 is Phase.Receive -> ModePage(Mode.RECEIVE, sad ?: note, emptyList(), {})
                 is Phase.Send -> ModePage(Mode.SEND, sad ?: note, ph.files, { vm.remove(it) }, peers.isNotEmpty())
-                is Phase.Linking -> Bottom { Hint(sad ?: note ?: "linking") }
+                is Phase.Linking -> Bottom { Hint(sad ?: note ?: (if (trail.isEmpty()) "linking" else "linking  ·  $trail")) }
                 is Phase.Moving -> MovingPage(ph, heat)
                 is Phase.Done -> DonePage(ph, onOpen = { open(ph) }, onAgain = { Feel.press(view); vm.again() })
                 is Phase.Lost -> LostPage(

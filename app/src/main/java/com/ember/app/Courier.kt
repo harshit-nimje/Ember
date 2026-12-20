@@ -63,6 +63,8 @@ class Courier(context: Context, private val out: Out) {
         /** Every phone currently visible around us, with its colour. Empty once discovery stops. */
         fun peers(list: List<Peer>)
         fun retry(why: String)
+        /** The stages the link has reached so far, live, so the page can show where it is stuck. */
+        fun stage(trail: String)
         /** Dead end: nothing will work until the person changes something. */
         fun failed(why: String)
     }
@@ -98,6 +100,7 @@ class Courier(context: Context, private val out: Out) {
         if (trace.lastOrNull() == stage) return
         trace.addLast(stage)
         while (trace.size > 5) trace.removeFirst()
+        out.stage(trail())
     }
 
     fun trail(): String = trace.joinToString(" · ")
@@ -178,9 +181,37 @@ class Courier(context: Context, private val out: Out) {
 
     /** The touch happened: [h] is the receiver we meant. */
     fun touched(h: Handshake) {
-        if (role != Role.SEND) return
+        // Never a silent no-op: the page is already saying "linking", so a dead end has to say so too.
+        if (role != Role.SEND) { out.retry("Not looking for phones yet. Touch again."); return }
         hand = h
         connectIfReady()
+        if (!requested) rescanSoon()
+    }
+
+    /**
+     * Discovery sometimes never reports an advertiser that was already up (or went up while a scan was
+     * settling). If the touched phone has not shown up a few seconds after the tap, restart the scan once
+     * instead of waiting out the whole timeout for something that will not arrive by itself.
+     */
+    private fun rescanSoon() {
+        main.postDelayed({
+            val h = hand
+            if (role != Role.SEND || requested || h == null || found.containsKey(h.name)) return@postDelayed
+            mark("rescan")
+            client.stopDiscovery()
+            main.postDelayed({
+                if (role != Role.SEND || requested) return@postDelayed
+                client.startDiscovery(
+                    SERVICE_ID, finder,
+                    DiscoveryOptions.Builder().setStrategy(strategy).build(),
+                ).addOnFailureListener { e -> if (role == Role.SEND) radioFailed(e) }
+            }, STOP_SETTLE_MS)
+        }, RESCAN_MS)
+    }
+
+    /** Forget the link that was (or was about to be) up, so the next one is not refused as a second link. */
+    private fun dropLink() {
+        peer = null; auth = null; peerOk = false; requested = false
     }
 
     fun stop() {
@@ -198,7 +229,7 @@ class Courier(context: Context, private val out: Out) {
         finished = false
         hand = null; peer = null; auth = null; peerOk = false
         found.clear(); requested = false; filePayloadId = 0L; sendIndex = 0
-        trace.clear()
+        trace.clear(); out.stage("")
         if (peers.isNotEmpty()) { peers.clear(); out.peers(emptyList()) }
         slot = null; meta = null; incoming = null; incomingId = 0L; incomingDone = false; receivedCount = 0
     }
@@ -272,7 +303,17 @@ class Courier(context: Context, private val out: Out) {
 
     private val lifecycle = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
-            if (role == Role.NONE || peer != null) { client.rejectConnection(endpointId); return }
+            if (role == Role.NONE) { client.rejectConnection(endpointId); return }
+            val old = peer
+            if (old != null) {
+                // A link that is half-dead (never proved, never moved a byte) must not lock the phone out of every
+                // later one: that is how a single failed try used to make every try after it be refused. Only a
+                // link that is really moving bytes keeps the phone to itself.
+                val moving = peerOk && (meta != null || incoming != null || receivedCount > 0 || sendIndex > 0)
+                if (moving) { client.rejectConnection(endpointId); return }
+                if (old != endpointId) client.disconnectFromEndpoint(old)
+                dropLink()
+            }
             // Receiving is the consent now: putting the orb down means "I am findable", so a phone that picked
             // this one off its ring is let in. The tap still proves itself; an open link proves nothing.
             peer = endpointId
@@ -286,10 +327,10 @@ class Courier(context: Context, private val out: Out) {
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
             if (endpointId != peer || finished) return
             if (!result.status.isSuccess) {
+                dropLink()
                 // One retry, and only to ask for the plain road instead of the fast one.
                 if (fast) {
                     fast = false
-                    requested = false
                     connectIfReady()
                     return
                 }
@@ -314,7 +355,10 @@ class Courier(context: Context, private val out: Out) {
         }
 
         override fun onDisconnected(endpointId: String) {
-            if (endpointId == peer && !finished && role != Role.NONE) out.retry("The other phone let go.")
+            if (endpointId != peer || role == Role.NONE) return
+            val done = finished
+            dropLink()
+            if (!done) out.retry("The other phone let go.")
         }
     }
 
@@ -362,7 +406,10 @@ class Courier(context: Context, private val out: Out) {
     }
 
     private fun message(from: String, b: ByteArray) {
-        val h = hand ?: return
+        val h = hand ?: run {
+            if (role == Role.RECEIVE) out.retry("Lost the tap. Touch again.")
+            return
+        }
         val a = auth ?: EMPTY
         if (b.isEmpty()) return
         when (b[0].toInt().toChar()) {
@@ -468,6 +515,7 @@ class Courier(context: Context, private val out: Out) {
         const val SERVICE_ID = "com.ember.app.v1"
         const val TOUCH_WINDOW_MS = 20_000L
         private const val STOP_SETTLE_MS = 250L
+        private const val RESCAN_MS = 4_000L
         private const val NO_PLAY_SERVICES = "Google Play services is missing or out of date."
     }
 }
