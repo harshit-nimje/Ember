@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -45,6 +46,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,7 +75,10 @@ import com.ember.app.Progress
 import com.ember.app.TapViewModel
 import kotlinx.coroutines.delay
 import java.time.LocalTime
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val PagePad = 28.dp
 
@@ -136,6 +141,7 @@ fun Root(vm: TapViewModel) {
     val phase by vm.phase.collectAsStateWithLifecycle()
     val note by vm.note.collectAsStateWithLifecycle()
     val sad by vm.sad.collectAsStateWithLifecycle()
+    val peers by vm.peers.collectAsStateWithLifecycle()
     val view = LocalView.current
     val ctx = LocalContext.current
 
@@ -233,12 +239,21 @@ fun Root(vm: TapViewModel) {
 
     // A touch, and a delivery, each make the page bloom once from the top edge, where phones meet.
     val bloom = remember { Animatable(0f) }
+    val ringPulse = remember { Animatable(0f) }
     var pulse by remember { mutableIntStateOf(0) }
     LaunchedEffect(pulse) {
         if (pulse > 0) {
             bloom.snapTo(0f)
             bloom.animateTo(1f, tween(500, easing = Soft))
             bloom.animateTo(0f, tween(1800, easing = FastOutSlowInEasing))
+        }
+    }
+
+    // A link rings out from the orb once, the way a struck bell does, and fades as it goes.
+    LaunchedEffect(pulse) {
+        if (pulse > 0) {
+            ringPulse.snapTo(0f)
+            ringPulse.animateTo(1f, tween(1100, easing = Soft))
         }
     }
 
@@ -327,6 +342,16 @@ fun Root(vm: TapViewModel) {
                     }
                 }
 
+                val rp = ringPulse.value
+                if (rp > 0.001f && rp < 1f) {
+                    drawCircle(
+                        glow.copy(alpha = (1f - rp) * .45f),
+                        radius = size.width * .10f + size.width * .60f * rp,
+                        center = at,
+                        style = Stroke(width = 1.5f.dp.toPx()),
+                    )
+                }
+
                 val v = bloom.value
                 if (v > 0.001f) {
                     drawRect(
@@ -380,6 +405,40 @@ fun Root(vm: TapViewModel) {
                 }
         )
 
+        // The ring: every phone nearby, in the colour it chose, drifting around the orb. Tap one to link to it
+        // instead of touching it. This is the road for phones with no NFC, and the faster one when you can see
+        // the phone you mean.
+        val send = phase as? Phase.Send
+        if (send != null && peers.isNotEmpty()) {
+            val shown = peers.take(7)
+            shown.forEachIndexed { i, peer ->
+                val angle = (-90.0 + i * (360.0 / shown.size)) * PI / 180.0
+                val wobble = (sin(breath.value * 2 * PI + i) * 5.0).toFloat()
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .offset {
+                            val r = 128.dp.toPx() + wobble.dp.toPx()
+                            IntOffset(
+                                (cos(angle) * r).roundToInt(),
+                                (sin(angle) * r + orbY).roundToInt(),
+                            )
+                        }
+                        .size(64.dp)
+                        .pointerInput(peer.endpointId) {
+                            detectTapGestures { Feel.press(view); vm.link(peer) }
+                        }
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val c = Color(peer.colour)
+                        drawCircle(c.copy(alpha = .08f), radius = size.minDimension * .50f)
+                        drawCircle(c.copy(alpha = .20f), radius = size.minDimension * .30f)
+                        drawCircle(c, radius = size.minDimension * .15f)
+                    }
+                }
+            }
+        }
+
         AnimatedContent(
             targetState = phase,
             transitionSpec = {
@@ -392,7 +451,7 @@ fun Root(vm: TapViewModel) {
                 is Phase.NeedAccess -> AccessPage { Feel.press(view); ask.launch(Access.needed()) }
                 is Phase.Neutral -> ModePage(Mode.NEUTRAL, sad ?: note, emptyList(), {})
                 is Phase.Receive -> ModePage(Mode.RECEIVE, sad ?: note, emptyList(), {})
-                is Phase.Send -> ModePage(Mode.SEND, sad ?: note, ph.files, { vm.remove(it) })
+                is Phase.Send -> ModePage(Mode.SEND, sad ?: note, ph.files, { vm.remove(it) }, peers.isNotEmpty())
                 is Phase.Linking -> Bottom { Hint(sad ?: note ?: "linking") }
                 is Phase.Moving -> MovingPage(ph, heat)
                 is Phase.Done -> DonePage(ph, onOpen = { open(ph) }, onAgain = { Feel.press(view); vm.again() })
@@ -438,7 +497,13 @@ private fun AccessPage(onAllow: () -> Unit) {
  * Nothing here is a button. The orb is the control, and these lines only say what the orb is doing.
  */
 @Composable
-private fun ModePage(mode: Mode, line: String?, files: List<Outgoing>, onRemove: (Outgoing) -> Unit) {
+private fun ModePage(
+    mode: Mode,
+    line: String?,
+    files: List<Outgoing>,
+    onRemove: (Outgoing) -> Unit,
+    hasPeers: Boolean = false,
+) {
     val p = LocalPalette.current
 
     // Neutral is the only page with nothing to say, so it says something on its own.
@@ -448,7 +513,7 @@ private fun ModePage(mode: Mode, line: String?, files: List<Outgoing>, onRemove:
         if (mode != Mode.NEUTRAL) return@LaunchedEffect
         while (true) { delay(BeatMs); beat++ }
     }
-    val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files)
+    val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files, hasPeers)
 
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
         if (mode != Mode.NEUTRAL) {
@@ -475,10 +540,14 @@ private fun ModePage(mode: Mode, line: String?, files: List<Outgoing>, onRemove:
     }
 }
 
-private fun defaultLine(mode: Mode, files: List<Outgoing>): String = when (mode) {
+private fun defaultLine(mode: Mode, files: List<Outgoing>, hasPeers: Boolean): String = when (mode) {
     Mode.NEUTRAL -> "up to send, down to receive"
     Mode.RECEIVE -> "touch a phone that has a file"
-    Mode.SEND -> if (files.isEmpty()) "tap the glow to choose files" else "touch the other phone"
+    Mode.SEND -> when {
+        files.isEmpty() -> "tap the glow to choose files"
+        hasPeers -> "touch a phone, or tap a glow"
+        else -> "touch the other phone"
+    }
 }
 
 /** One queued file. Swipe it left to take it off the batch. */

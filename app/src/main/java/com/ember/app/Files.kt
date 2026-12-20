@@ -11,13 +11,15 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.google.android.gms.nearby.connection.Payload
 import java.io.File
 import java.io.InputStream
 
 /** The permissions Nearby Connections needs, by Android version, exactly as Google lists them. */
 object Access {
-    fun needed(): Array<String> = buildList {
+    /** What the radio needs. Without these, nothing can move. */
+    fun radio(): List<String> = buildList {
         if (Build.VERSION.SDK_INT <= 31) add(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= 31) {
             add(Manifest.permission.BLUETOOTH_SCAN)
@@ -25,10 +27,17 @@ object Access {
             add(Manifest.permission.BLUETOOTH_CONNECT)
         }
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
+    }
+
+    /** Everything asked for in one go: the radio, plus the notification that shows a transfer's progress. */
+    fun needed(): Array<String> = buildList {
+        addAll(radio())
+        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.toTypedArray()
 
+    /** Only the radio decides whether the app can work. A refused notification is a quiet loss, not a blocker. */
     fun granted(ctx: Context): Boolean =
-        needed().all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+        radio().all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
 }
 
 object Files {
@@ -100,11 +109,39 @@ object Files {
                 val to = unique(dir, meta.name)
                 from.inputStream().use { ins -> to.outputStream().use { ins.copyTo(it, BUFFER) } }
                 runCatching { from.delete() }
-                Uri.fromFile(to)
+                // A file:// URI cannot leave the app on Android 8-9: the other app would be handed a path it
+                // has no right to open. This hands out a granted, revocable content URI instead.
+                FileProvider.getUriForFile(ctx, ctx.packageName + ".files", to)
             }
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * Shared text or a link, written to a small file so it can travel the same road as everything else and
+     * arrive as something the other phone can keep. The display name stays readable; the file on disk gets a
+     * unique name, so two notes in one batch cannot overwrite each other before they are sent.
+     */
+    fun text(ctx: Context, body: String): Outgoing? = try {
+        val dir = File(ctx.cacheDir, "outbox").apply { mkdirs() }
+        val name = nameFor(body)
+        val file = File(dir, System.nanoTime().toString() + "-" + name)
+        file.writeText(body, Charsets.UTF_8)
+        Outgoing(Uri.fromFile(file), Meta(name, file.length(), "text/plain"))
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun nameFor(body: String): String {
+        val first = body.lineSequence().firstOrNull()?.trim().orEmpty()
+        val clean = first
+            .map { if (it.isLetterOrDigit() || it == ' ' || it == '-' || it == '.') it else ' ' }
+            .joinToString("")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val stem = clean.take(28).trim().ifEmpty { "note" }
+        return stem + ".txt"
     }
 
     private fun unique(dir: File, name: String): File {

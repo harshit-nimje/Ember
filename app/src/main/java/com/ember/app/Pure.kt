@@ -105,6 +105,8 @@ object Wire {
     const val RECEIVER = 'R'
     const val SLOT = 'B'
     const val META = 'M'
+    /** No tap behind this link: the sender picked this phone off its ring instead. */
+    const val OPEN = 'O'
 
     private fun mac(secret: ByteArray, auth: ByteArray, who: Char): ByteArray {
         val m = Mac.getInstance("HmacSHA256")
@@ -207,6 +209,28 @@ object Progress {
 
     /** 0..10: one step per tenth. */
     fun step(percent: Int): Int = (percent / 10).coerceIn(0, 10)
+}
+
+/**
+ * What a phone advertises itself as: its public id, and the colour it wants to be seen as. The id is what the
+ * tap hands over and what a ring of orbs links by; the colour is only decoration, but it is the one thing that
+ * makes two phones in the same room tell each other apart before anything is connected.
+ *
+ * Format: `<12 hex id>~<6 hex RGB>`. Anything that does not parse keeps the id and falls back to the accent.
+ */
+object Tag {
+    private const val SEP = '~'
+    private const val FALLBACK = 0xFF8E9CFF.toInt()
+
+    fun encode(id: String, colour: Int): String =
+        id + SEP + (colour and 0xFFFFFF).toString(16).padStart(6, '0')
+
+    fun id(name: String): String = name.substringBefore(SEP)
+
+    fun colour(name: String): Int {
+        val rgb = name.substringAfter(SEP, "").toIntOrNull(16) ?: return FALLBACK
+        return 0xFF000000.toInt() or (rgb and 0xFFFFFF)
+    }
 }
 
 /** Where a file sits inside a batch. Progress, speed and the bead are all measured across the whole batch. */

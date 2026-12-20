@@ -81,7 +81,12 @@ class MainActivity : ComponentActivity() {
                 IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else -> emptyList()
         }
-        if (uris.isNotEmpty()) vm.add(uris)
+        if (uris.isNotEmpty()) { vm.add(uris); return }
+        // A link or a note: no file to move, so it is written out as one and travels the same road.
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            if (!text.isNullOrBlank()) vm.addText(text)
+        }
     }
 
     // ---- the sending half of the tap -------------------------------------------------------------------

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Received files on Android 8-9 land here, and they leave the app through this provider. -->
+    <external-files-path name="ember" path="Download/Ember/" />
+    <!-- Shared text and links are written here first. -->
+    <cache-path name="outbox" path="outbox/" />
+</paths>

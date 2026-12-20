@@ -371,3 +371,29 @@ class StatusLineTest {
         assertEquals("340 KB  ·  0.2 s", Fmt.summary(340_000, 0.2))     // too quick to call a speed
     }
 }
+
+/** The advertising name is the only thing another phone sees before it connects, so it has to parse cleanly. */
+class TagTest {
+    @Test fun theNameCarriesTheIdAndTheColour() {
+        val name = Tag.encode("a1b2c3d4e5f6", 0xFF63D9B6.toInt())
+        assertEquals("a1b2c3d4e5f6", Tag.id(name))
+        assertEquals(0xFF63D9B6.toInt(), Tag.colour(name))
+    }
+
+    @Test fun theIdIsThePartTheTapMatchesOn() {
+        val name = Tag.encode(Handshake.fresh().name, 0xFFFF8A4C.toInt())
+        assertEquals(12, Tag.id(name).length)
+        assertTrue(Tag.id(name).all { it in "0123456789abcdef" })
+    }
+
+    @Test fun aNameWithNoColourStillGivesAnIdAndTheAccent() {
+        assertEquals("abc", Tag.id("abc"))
+        assertEquals(0xFF8E9CFF.toInt(), Tag.colour("abc"))
+        assertEquals(0xFF8E9CFF.toInt(), Tag.colour("abc~nonsense"))
+    }
+
+    @Test fun anEmptyNameDoesNotThrow() {
+        assertEquals("", Tag.id(""))
+        assertEquals(0xFF8E9CFF.toInt(), Tag.colour(""))
+    }
+}

@@ -24,6 +24,9 @@ import com.google.android.gms.nearby.connection.Strategy
 /** A file the sender has queued: where to read it, and what to call it on the other side. */
 class Outgoing(val uri: Uri, val meta: Meta)
 
+/** Another phone in the room, as seen before anything is connected: its public id, where to reach it, its colour. */
+class Peer(val id: String, val endpointId: String, val colour: Int)
+
 /**
  * The radio. The tap decided *who*; this moves the bytes (Nearby Connections: BLE to find each other, then it
  * upgrades itself to Wi-Fi Direct / a hotspot / the local network for speed). Offline: no server, no internet.
@@ -55,6 +58,8 @@ class Courier(context: Context, private val out: Out) {
         fun received(file: Payload.File, m: Meta, index: Int, bytes: Long)
         fun sent()
         /** Recoverable: the app keeps the queue and tries again. */
+        /** Every phone currently visible around us, with its colour. Empty once discovery stops. */
+        fun peers(list: List<Peer>)
         fun retry(why: String)
         /** Dead end: nothing will work until the person changes something. */
         fun failed(why: String)
@@ -80,7 +85,8 @@ class Courier(context: Context, private val out: Out) {
 
     // sender
     private var files: List<Outgoing> = emptyList()
-    private val found = HashMap<String, String>()   // endpoint name -> endpoint id
+    private val found = HashMap<String, String>()   // public id -> endpoint id
+    private val peers = LinkedHashMap<String, Peer>()
     private var requested = false
     private var filePayloadId = 0L
     private var sendIndex = 0
@@ -95,18 +101,19 @@ class Courier(context: Context, private val out: Out) {
 
     // ---- entry points ------------------------------------------------------------------------------
 
-    /** Be findable under [h]'s public id until a touch comes. */
-    fun receive(h: Handshake) {
-        if (role == Role.RECEIVE && advertisingId == h.name) return   // already findable under this id
+    /** Be findable under [h]'s public id, in [colour], until a touch comes. */
+    fun receive(h: Handshake, colour: Int) {
+        val name = Tag.encode(h.name, colour)
+        if (role == Role.RECEIVE && advertisingId == name) return   // already findable under this id
         role = Role.RECEIVE
         hand = h
         clearTransfer()
         files = emptyList()
-        advertisingId = h.name
+        advertisingId = name
         afterStop {
             if (role != Role.RECEIVE) return@afterStop
             client.startAdvertising(
-                h.name, SERVICE_ID, lifecycle,
+                name, SERVICE_ID, lifecycle,
                 AdvertisingOptions.Builder().setStrategy(strategy).build(),
             ).addOnFailureListener { e -> if (role == Role.RECEIVE) radioFailed(e) }
         }
@@ -154,6 +161,7 @@ class Courier(context: Context, private val out: Out) {
         finished = false
         hand = null; peer = null; auth = null; peerOk = false
         found.clear(); requested = false; filePayloadId = 0L; sendIndex = 0
+        if (peers.isNotEmpty()) { peers.clear(); out.peers(emptyList()) }
         slot = null; meta = null; incoming = null; incomingId = 0L; incomingDone = false; receivedCount = 0
     }
 
@@ -173,13 +181,26 @@ class Courier(context: Context, private val out: Out) {
 
     private val finder = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
-            found[info.endpointName] = endpointId
+            val id = Tag.id(info.endpointName)
+            found[id] = endpointId
+            peers[id] = Peer(id, endpointId, Tag.colour(info.endpointName))
+            out.peers(peers.values.toList())
             connectIfReady()
         }
 
         override fun onEndpointLost(endpointId: String) {
-            found.values.remove(endpointId)
+            val gone = peers.values.filter { it.endpointId == endpointId }
+            gone.forEach { peers.remove(it.id); found.remove(it.id) }
+            if (gone.isNotEmpty()) out.peers(peers.values.toList())
         }
+    }
+
+    /** The person tapped a phone in the ring. There is no tap to prove, so the link is open (see [Wire.OPEN]). */
+    fun linkTo(endpointId: String) {
+        if (role != Role.SEND || requested) return
+        requested = true
+        client.requestConnection("ember", endpointId, lifecycle)
+            .addOnFailureListener { e -> if (role == Role.SEND) radioFailed(e) }
     }
 
     private fun connectIfReady() {
@@ -196,11 +217,8 @@ class Courier(context: Context, private val out: Out) {
     private val lifecycle = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
             if (role == Role.NONE || peer != null) { client.rejectConnection(endpointId); return }
-            // The receiver only talks to someone who just touched it. Anyone else knocking is turned away.
-            if (role == Role.RECEIVE && SystemClock.elapsedRealtime() - Armed.touches.value > TOUCH_WINDOW_MS) {
-                client.rejectConnection(endpointId)
-                return
-            }
+            // Receiving is the consent now: putting the orb down means "I am findable", so a phone that picked
+            // this one off its ring is let in. The tap still proves itself; an open link proves nothing.
             peer = endpointId
             auth = info.rawAuthenticationToken
             client.acceptConnection(endpointId, payloads)
@@ -211,8 +229,16 @@ class Courier(context: Context, private val out: Out) {
             if (!result.status.isSuccess) { out.retry("The link was refused. Touch again."); return }
             if (role == Role.SEND) {
                 val h = hand; val a = auth
-                if (h == null || a == null) { out.retry("Lost the thread. Touch again."); return }
-                client.sendPayload(endpointId, Payload.fromBytes(Wire.proof(Wire.SENDER, h.secret, a)))
+                if (h != null && a != null) {
+                    client.sendPayload(endpointId, Payload.fromBytes(Wire.proof(Wire.SENDER, h.secret, a)))
+                } else {
+                    // Picked off the ring rather than tapped: there is no shared secret to prove, so the link
+                    // is declared open and the files go straight away.
+                    peerOk = true
+                    client.sendPayload(endpointId, Payload.fromBytes(bytesOf(Wire.OPEN.code)))
+                    sendIndex = 0
+                    sendNext(endpointId)
+                }
             }
         }
 
@@ -285,6 +311,10 @@ class Courier(context: Context, private val out: Out) {
                 } else {
                     out.failed("Another phone answered. Nothing was sent.")
                 }
+            }
+            Wire.OPEN -> if (role == Role.RECEIVE && !peerOk) {
+                // Somebody chose this phone off their ring. No tap behind it, so nothing to prove.
+                peerOk = true
             }
             Wire.SLOT -> if (role == Role.RECEIVE && peerOk) Slot.decode(b)?.let { slot = it }
             Wire.META -> if (role == Role.RECEIVE && peerOk && meta == null) {

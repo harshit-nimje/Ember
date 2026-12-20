@@ -74,8 +74,15 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _sad = MutableStateFlow<String?>(null)
     val sad: StateFlow<String?> = _sad.asStateFlow()
 
+    /** Every phone visible around this one while sending: the ring you can pick from instead of tapping. */
+    private val _peers = MutableStateFlow<List<Peer>>(emptyList())
+    val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
+
     private val courier = Courier(app, this)
     private val meter = SpeedMeter()
+
+    /** The colour this phone shows up as in someone else's ring, and carries into its notification. */
+    private val colour by lazy { Colour.of(app) }
 
     private var mode = Mode.NEUTRAL
     private var files: List<Outgoing> = emptyList()
@@ -112,7 +119,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     fun onPause() {
         resumed = false
-        // Neutral, Receive and Send are only listening; stop. A transfer in flight is left alone.
+        // Bytes in flight keep moving with the screen off or another app in front: the foreground service holds
+        // the process open, so nothing is stopped here. Idle listening, though, has no reason to run.
+        if (busy()) return
         when (_phase.value) {
             is Phase.Neutral, is Phase.Receive, is Phase.Send -> { courier.stop(); Armed.handshake = null }
             else -> {}
@@ -153,6 +162,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         Armed.handshake = null
         sadJob?.cancel()
         _sad.value = null
+        Live.end()
         _phase.value = resting()
     }
 
@@ -160,14 +170,15 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         if (!access || !resumed || busy()) return
         when (mode) {
             Mode.RECEIVE -> arm()
-            Mode.SEND -> if (files.isEmpty()) courier.stop() else courier.discover(files)
+            // Looking around is the point of send mode: the ring should fill with phones before you pick files.
+            Mode.SEND -> courier.discover(files)
             Mode.NEUTRAL -> courier.stop()
         }
     }
 
     private fun arm() {
         val h = Armed.handshake ?: Handshake.fresh().also { Armed.handshake = it }
-        courier.receive(h)
+        courier.receive(h, colour)
     }
 
     private fun resting(): Phase = when (mode) {
@@ -189,6 +200,18 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         if (wanted.isEmpty()) { say("Already on the list."); return }
         val fresh = wanted.mapNotNull { Files.describe(app, it) }
         if (fresh.isEmpty()) { say("Can't read that one."); return }
+        queue(fresh)
+    }
+
+    /** Shared text or a link. It travels as a small text file, so the other phone gets something it can keep. */
+    fun addText(body: String) {
+        if (!access) { say("Allow nearby first."); return }
+        if (busy()) return
+        val o = Files.text(getApplication<Application>(), body) ?: run { say("Couldn't read that."); return }
+        queue(listOf(o))
+    }
+
+    private fun queue(fresh: List<Outgoing>) {
         files = files + fresh
         mode = Mode.SEND
         tries = 0
@@ -220,6 +243,16 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         _phase.value = Phase.Linking(true, send.files)
         startTimeout()
         courier.touched(h)
+    }
+
+    /** A phone in the ring was tapped: link to it. No tap behind this, so the link is open (see [Courier]). */
+    fun link(p: Peer) {
+        val send = _phase.value as? Phase.Send ?: return
+        if (busy()) return
+        if (send.files.isEmpty()) { say("Pick something to send first."); return }
+        _phase.value = Phase.Linking(true, send.files)
+        startTimeout()
+        courier.linkTo(p.endpointId)
     }
 
     // ---- receiving ---------------------------------------------------------------------------------
@@ -270,6 +303,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         Armed.handshake = null
         courier.stop()
         sad(why)
+        Live.end()
         _phase.value = resting()
         rearm()
     }
@@ -287,6 +321,19 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             delay(wait)
             if (!busy() && _phase.value !is Phase.Lost) syncRadio()
         }
+    }
+
+    /** Mirror the transfer into the notification that outlives the screen. */
+    private fun live(m: Phase.Moving) {
+        Live.show(
+            Notice(
+                title = (if (m.sending) "sending " else "receiving ") + m.name,
+                text = Fmt.status(m.index, m.count, m.speed, Eta.seconds(m.done, m.total, m.speed)),
+                percent = Progress.percent(m.done, m.total),
+                indeterminate = m.total <= 0L,
+                colour = colour,
+            )
+        )
     }
 
     fun say(text: String) {
@@ -314,7 +361,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         // The receiver adds each file's size as it lands; the sender never did, so file 2's progress used to
         // start again from zero. Every file starts where the ones before it ended.
         doneBefore = Batch.before(files.map { it.meta.size }, index)
-        _phase.value = Phase.Moving(true, index, count, name, doneBefore, total, meter.bytesPerSec)
+        val moving = Phase.Moving(true, index, count, name, doneBefore, total, meter.bytesPerSec)
+        _phase.value = moving
+        if (index == 0) Live.begin(getApplication())
+        live(moving)
     }
 
     override fun meta(m: Meta, index: Int, count: Int, bytes: Long) {
@@ -326,14 +376,19 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             doneBefore = 0L
             total = bytes
         }
-        _phase.value = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec)
+        val moving = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec)
+        _phase.value = moving
+        if (index == 0) Live.begin(getApplication())
+        live(moving)
     }
 
     override fun progress(index: Int, done: Long, total: Long) {
         val p = _phase.value as? Phase.Moving ?: return
         // Cumulative across the batch: per-file counts restart at zero, which read as a negative speed.
         meter.sample(SystemClock.elapsedRealtime(), doneBefore + done)
-        _phase.value = p.copy(done = doneBefore + done, speed = meter.bytesPerSec)
+        val next = p.copy(done = doneBefore + done, speed = meter.bytesPerSec)
+        _phase.value = next
+        live(next)
     }
 
     override fun received(file: Payload.File, m: Meta, index: Int, bytes: Long) {
@@ -366,6 +421,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
                 where = if (count == 1) uri else null,
                 mime = m.mime,
             )
+            Live.end()
             courier.stop()          // everything is on this phone; nothing more to listen for
         } else if (now.index <= index) {
             // Only ever move forward: the next file may already be on screen.
@@ -387,12 +443,18 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             mime = mime,
         )
         _phase.value = done
+        Live.end()
         // "Sent" on this side means every byte left. Give the other phone a moment to take the last of them
         // before the link is dropped, then switch the radios off.
         viewModelScope.launch {
             delay(CLOSE_GRACE_MS)
             if (_phase.value === done) courier.stop()
         }
+    }
+
+    override fun peers(list: List<Peer>) {
+        // Never let the ring keep a phone that has already been linked to.
+        _peers.value = if (busy()) emptyList() else list
     }
 
     override fun retry(why: String) {
@@ -403,11 +465,13 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     override fun failed(why: String) {
         timeout?.cancel()
         Armed.handshake = null
+        Live.end()
         courier.stop()
         _phase.value = Phase.Lost(why, files)
     }
 
     override fun onCleared() {
+        Live.end()
         courier.stop()
         Armed.handshake = null
         super.onCleared()
