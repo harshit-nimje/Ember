@@ -176,10 +176,11 @@ fun Root(vm: TapViewModel) {
     }
     LaunchedEffect(Unit) { if (Access.granted(ctx)) vm.onAccess(true) }
 
-    // The phone being tapped is the tag, so the iPhone link belongs to the receiving side. Owned here, not by
-    // the page, so a page transition cannot leave it set after the mode has moved on.
-    LaunchedEffect(phase is Phase.Receive, iphone, nfc) {
-        Armed.link.value = if (phase is Phase.Receive && iphone && nfc) IPHONE_LINK else null
+    // A phone cannot be an NFC reader and an NFC tag at once, so this is a deliberate swap: while the iPhone
+    // link is on, this phone is a tag and cannot read another Android's tag. Owned here rather than by the page
+    // so a mode transition cannot leave it set after the mode has moved on.
+    LaunchedEffect(iphone, nfc) {
+        Armed.link.value = if (iphone && nfc) IPHONE_LINK else null
     }
 
     // ---- where the orb sits ---------------------------------------------------------------------------
@@ -468,12 +469,10 @@ fun Root(vm: TapViewModel) {
             when (ph) {
                 is Phase.NeedAccess -> AccessPage { Feel.press(view); ask.launch(Access.needed()) }
                 is Phase.Neutral -> ModePage(Mode.NEUTRAL, sad ?: note, emptyList(), {}, nfc = nfc)
-                is Phase.Receive -> ModePage(
-                    Mode.RECEIVE, sad ?: note, emptyList(), {},
-                    iphone = iphone, onIphone = { vm.setIphone(it) }, nfc = nfc,
-                )
+                is Phase.Receive -> ModePage(Mode.RECEIVE, sad ?: note, emptyList(), {}, nfc = nfc)
                 is Phase.Send -> ModePage(
-                    Mode.SEND, sad ?: note, ph.files, { vm.remove(it) }, peers.isNotEmpty(), nfc = nfc,
+                    Mode.SEND, sad ?: note, ph.files, { vm.remove(it) }, peers.isNotEmpty(),
+                    iphone = iphone, onIphone = { vm.setIphone(it) }, nfc = nfc,
                 )
                 is Phase.Linking -> Bottom { Hint(sad ?: note ?: (if (trail.isEmpty()) "linking" else "linking  ·  $trail")) }
                 is Phase.Moving -> MovingPage(ph, heat)
@@ -687,19 +686,19 @@ private fun ModePage(
                 }
             }
         }
-        // Never hidden silently: if NFC is off, say so and offer to fix it, whatever the mode.
+        // The iPhone handoff, in send mode where the files are. Never hidden silently: with NFC off the corner
+        // says so and opens the switch, instead of the control simply not being there.
         if (mode != Mode.NEUTRAL) {
-            val link by Armed.link.collectAsState()
             val label = when {
                 !nfc -> "turn NFC on"
-                mode == Mode.RECEIVE && link != null -> "iPhone link on"
-                mode == Mode.RECEIVE -> "offer iPhone link"
+                mode == Mode.SEND && iphone -> "tap iPhone · stop"
+                mode == Mode.SEND -> "iPhone test"
                 else -> null
             }
             if (label != null) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = 68.dp)) {
-                    Action(label, dim = !nfc || link == null) {
-                        if (!nfc) openNfcSettings(ctx) else onIphone(link == null)
+                    Action(label, dim = !nfc || !iphone) {
+                        if (!nfc) openNfcSettings(ctx) else onIphone(!iphone)
                     }
                 }
             }

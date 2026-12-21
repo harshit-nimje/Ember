@@ -86,8 +86,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _peers = MutableStateFlow<List<Peer>>(emptyList())
     val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
 
-    /** Whether this phone offers the iPhone link while it is receiving. On unless the person turns it off. */
-    private val _iphone = MutableStateFlow(true)
+    /**
+     * Whether this phone is offering an NFC link for an iPhone to read. Off by default and only ever switched on
+     * from send mode: the sending phone holds the files, so it is the one that has to be the tag.
+     */
+    private val _iphone = MutableStateFlow(false)
     val iphone: StateFlow<Boolean> = _iphone.asStateFlow()
 
     fun setIphone(on: Boolean) { _iphone.value = on }
