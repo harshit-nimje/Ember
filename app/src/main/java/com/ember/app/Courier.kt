@@ -11,9 +11,7 @@ import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
-import com.google.android.gms.nearby.connection.ConnectionOptions
 import com.google.android.gms.nearby.connection.ConnectionResolution
-import com.google.android.gms.nearby.connection.ConnectionType
 import com.google.android.gms.nearby.connection.ConnectionsStatusCodes
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
 import com.google.android.gms.nearby.connection.DiscoveryOptions
@@ -75,22 +73,6 @@ class Courier(context: Context, private val out: Out) {
     private val client = Nearby.getConnectionsClient(ctx)
     private val strategy = Strategy.P2P_POINT_TO_POINT
 
-    /**
-     * Ask for the fast road. [ConnectionType.DISRUPTIVE] lets Nearby use Wi-Fi Direct, which is the one that
-     * moves bytes, at the cost of possibly dropping the phone's other Wi-Fi links while it runs; BALANCED (the
-     * default) decides for itself and more often settles for Bluetooth or a plain LAN. [setDisruptiveUpgrade]
-     * then lets a link that started slow be upgraded mid-transfer instead of living with the first choice.
-     *
-     * This is a request, not a guarantee: Nearby still picks what the two radios and the OS allow, so the only
-     * real answer to "is it faster" is two phones and a stopwatch.
-     */
-    private val options = ConnectionOptions.Builder()
-        .setConnectionType(ConnectionType.DISRUPTIVE)
-        .setDisruptiveUpgrade(true)
-        .build()
-
-    /** Whether the next request asks for the fast road. The first attempt never does: see [request]. */
-    private var fast = false
     private val main = Handler(Looper.getMainLooper())
 
     /** The last few stages this link reached. Only ever read to explain a failure. */
@@ -121,6 +103,9 @@ class Courier(context: Context, private val out: Out) {
     private val found = HashMap<String, String>()   // public id -> endpoint id
     private val peers = LinkedHashMap<String, Peer>()
     private var requested = false
+    private var target: String? = null      // sender: the endpoint being linked to
+    private var attempts = 0
+    private var linked = false
     private var filePayloadId = 0L
     private var sendIndex = 0
 
@@ -155,7 +140,10 @@ class Courier(context: Context, private val out: Out) {
             client.startAdvertising(
                 name, SERVICE_ID, lifecycle,
                 AdvertisingOptions.Builder().setStrategy(strategy).build(),
-            ).addOnFailureListener { e -> if (role == Role.RECEIVE) radioFailed(e) }
+            ).addOnFailureListener { e ->
+                // Forget the name, or the retry thinks we are already findable and never advertises again.
+                if (role == Role.RECEIVE) { advertisingId = null; radioFailed(e) }
+            }
         }
     }
 
@@ -211,7 +199,7 @@ class Courier(context: Context, private val out: Out) {
 
     /** Forget the link that was (or was about to be) up, so the next one is not refused as a second link. */
     private fun dropLink() {
-        peer = null; auth = null; peerOk = false; requested = false
+        peer = null; auth = null; peerOk = false; linked = false
     }
 
     fun stop() {
@@ -228,6 +216,7 @@ class Courier(context: Context, private val out: Out) {
     private fun clearTransfer() {
         finished = false
         hand = null; peer = null; auth = null; peerOk = false
+        main.removeCallbacks(redo); target = null; attempts = 0; linked = false
         found.clear(); requested = false; filePayloadId = 0L; sendIndex = 0
         trace.clear(); out.stage("")
         if (peers.isNotEmpty()) { peers.clear(); out.peers(emptyList()) }
@@ -265,30 +254,45 @@ class Courier(context: Context, private val out: Out) {
         }
     }
 
-    /**
-     * The person tapped a phone in the ring. With [h] the link is proven with the code behind it, exactly as a
-     * tap proves itself; without it there is nothing to prove and the link is open (see [Wire.OPEN]).
-     */
-    fun linkTo(endpointId: String, h: Handshake? = null) {
+    /** A phone in the ring was tapped. No shared secret, so the link is open (see [Wire.OPEN]). */
+    fun linkTo(endpointId: String) {
         if (role != Role.SEND || requested) return
         requested = true
-        hand = h
+        hand = null
         request(endpointId)
     }
 
-    /**
-     * Ask to connect. The first attempt is plain, because that is the path Nearby documents and the one that
-     * cannot be refused for asking too much. Only a refused link is retried as a disruptive (Wi-Fi Direct)
-     * upgrade, so the fast road can never be the reason a transfer does not start.
-     */
+    /** One try at linking. A try that fails or hangs is torn down and made again, [ATTEMPTS] times. */
     private fun request(id: String) {
-        mark(if (fast) "asked fast" else "asked")
-        val task = if (fast) {
-            client.requestConnection("ember", id, lifecycle, options)
-        } else {
-            client.requestConnection("ember", id, lifecycle)
+        target = id
+        attempts++
+        // Scanning while connecting fights over the same radios.
+        client.stopDiscovery()
+        discovering = false
+        mark("asked $attempts")
+        redoIn(STALL_MS)
+        client.requestConnection("ember", id, lifecycle).addOnFailureListener { e ->
+            if (role != Role.SEND || linked) return@addOnFailureListener
+            when ((e as? ApiException)?.statusCode) {
+                CommonStatusCodes.API_NOT_CONNECTED,
+                CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED,
+                CommonStatusCodes.SERVICE_DISABLED -> { main.removeCallbacks(redo); radioFailed(e) }
+                else -> redoIn(RETRY_MS)
+            }
         }
-        task.addOnFailureListener { e -> if (role == Role.SEND) radioFailed(e) }
+    }
+
+    private val redo = Runnable {
+        val id = target ?: return@Runnable
+        if (role != Role.SEND || linked) return@Runnable
+        client.disconnectFromEndpoint(id)
+        dropLink()
+        if (attempts < ATTEMPTS) request(id) else out.retry("Couldn't link. Touch again.")
+    }
+
+    private fun redoIn(ms: Long) {
+        main.removeCallbacks(redo)
+        main.postDelayed(redo, ms)
     }
 
     private fun connectIfReady() {
@@ -328,15 +332,12 @@ class Courier(context: Context, private val out: Out) {
             if (endpointId != peer || finished) return
             if (!result.status.isSuccess) {
                 dropLink()
-                // One retry, and only to ask for the plain road instead of the fast one.
-                if (fast) {
-                    fast = false
-                    connectIfReady()
-                    return
-                }
-                out.retry("The link was refused. Touch again.")
+                // The receiver just stays findable: the sender is the one that tries again.
+                if (role == Role.SEND) redoIn(RETRY_MS)
                 return
             }
+            linked = true
+            main.removeCallbacks(redo)
             mark("link")
             if (role == Role.SEND) {
                 val h = hand; val a = auth
@@ -357,7 +358,12 @@ class Courier(context: Context, private val out: Out) {
         override fun onDisconnected(endpointId: String) {
             if (endpointId != peer || role == Role.NONE) return
             val done = finished
+            val proven = peerOk
             dropLink()
+            if (!done && !proven) {
+                if (role == Role.SEND) redoIn(RETRY_MS)
+                return
+            }
             if (!done) out.retry("The other phone let go.")
         }
     }
@@ -516,6 +522,9 @@ class Courier(context: Context, private val out: Out) {
         const val TOUCH_WINDOW_MS = 20_000L
         private const val STOP_SETTLE_MS = 250L
         private const val RESCAN_MS = 4_000L
+        private const val STALL_MS = 9_000L
+        private const val RETRY_MS = 800L
+        private const val ATTEMPTS = 3
         private const val NO_PLAY_SERVICES = "Google Play services is missing or out of date."
     }
 }

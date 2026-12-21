@@ -9,11 +9,8 @@ Kotlin + Jetpack Compose, in the visual language of Still: black paper, Fraunces
   sending. Pull it **down** and it settles low: you are receiving. Its height is the only mode indicator there is.
 - **Send:** in send mode, tap the glow to choose one or more files (or Share → Ember from any app, including
   text and links). They list under the orb. Swipe a row left to take it off the batch.
-- **Then either** touch the other phone, **or** tap the coloured orb of a phone you can see. Every phone picks
-  a colour the first time Ember runs and shows up in your ring as that colour.
-- **No NFC? Use a code.** The receiving phone shows six characters in the corner of the page; the sender types
-  them and then taps that phone's orb. The code is what proves which phone it is, so the link is as strong as a
-  tap instead of as weak as the ring.
+- **Then either** touch the other phone, **or** tap the glowing orb of a receiving phone nearby. Each phone rolls
+  its orb colour once per boot, so you can match the orb you see to the phone beside you. No NFC needed.
 - **Receive:** in receive mode, touch a phone that has files queued. They land in `Downloads/Ember`.
 - **Speed is heat.** The faster bytes move, the warmer the page glows and the heavier the numerals get.
 - **While bytes move**, the orb stops being an orb: it becomes a bead on a line, and the line is the batch.
@@ -40,46 +37,27 @@ NFC carries only 39 bytes: a version, a public id and a one-time secret (`Pure.k
 A batch is one sender and one receiver at a time: both phones in send mode will not connect, because neither
 advertises or answers the tap.
 
-There are three ways to link, and they do not all carry the same promise.
+There are two ways to link, and they do not carry the same promise.
 
 - **The tap** proves both sides took part, as described below. Strongest, and the only one that needs nothing
   typed.
 - **The ring** is a link to a phone you picked off the screen. There is no shared secret behind it, so it proves
   nothing beyond "you chose that orb while it was advertising". It is the fastest road, and the weakest.
-- **The code** is the ring, proven. Six characters from a 32-letter alphabet (no 0/O, no 1/I) are read off the
-  receiving phone and typed into the sending one. Both sides turn the code into the same 32 bytes
-  (`Code.secret`) and prove the link with them exactly as a tap does, so a phone that is not the one showing
-  that code cannot take the batch. It is the only road on a phone with no NFC, and it is tucked in the corner
-  because it should never be the thing you notice.
 
-The code and the tap share one secret per arming: the receiving phone invents the code, derives the tap's
-handshake from it, and offers both at once. Either one proves the same link.
+A receiving phone accepts anyone nearby who taps its orb, so only put the orb down when you mean to be found.
 
-Nearby encrypts the link but cannot know *which* phone you meant. So after connecting, each side proves it took part in the tap: an HMAC-SHA256 keyed by the NFC secret over the link's own authentication token (`Wire`). A stranger who sees the public id on the air cannot produce it, and a proof cannot be replayed on another link. The sender sends nothing until the receiver's proof checks out. The receiver also refuses any connection that arrives more than 20 s after a touch.
-
-## The radio
-Nearby Connections picks the transport. Ember asks for the fast one: `ConnectionType.DISRUPTIVE` (Wi-Fi Direct,
-which moves the bytes, at the cost of possibly dropping the phone's other Wi-Fi links while it runs) plus
-`setDisruptiveUpgrade(true)`, so a link that started slow can be upgraded mid-transfer instead of living with the
-first choice (`Courier.kt`, `options`).
-
-This is a request, not a guarantee: Nearby still settles for what the two radios and the OS allow. The default,
-`ConnectionType.BALANCED`, is more polite and often slower. If a transfer on your phones feels slow, that flag is
-the first thing to try turning off, and two phones with a stopwatch are the only real measurement.
+Nearby encrypts the link but cannot know *which* phone you meant. So after a tap, each side proves it took part:
+an HMAC-SHA256 keyed by the NFC secret over the link's own authentication token (`Wire`). A stranger who sees the
+public id on the air cannot produce it, and a proof cannot be replayed on another link. The sender sends nothing
+until the receiver's proof checks out.
 
 ## What v1 is not
-- **Offline path only.** The server-brokered online path (walk away after the tap) is not built yet.
-- **One network call, for updates.** Once per launch Ember asks the repo whether a newer release exists and
-  offers it in the corner, with a "later" that is remembered. Nothing about a transfer ever leaves the phones.
-- **Needs Google Play services** (Nearby Connections).
-- **Android only.** iOS cannot take part in the tap, and has no ring to appear in.
+
 - **One peer at a time, app open on both phones.** Receiving does not work from the background.
 - **NFC phone-to-phone varies by maker.** Test on more than one pair. Without NFC the ring still works.
-- **No QR.** The pairing code is typed, not scanned; a QR would need a camera path (CameraX plus a decoder)
-  and buys little over six characters read off a screen.
 - **Compiles and its unit tests pass in CI, but it has not been run on a device.** The handshake, framing,
-  proofs, slots, batch offsets, ETA, version tags, the pairing code and the orb's release rules are covered
-  (66 tests); the radio behaviour is
+  proofs, slots, batch offsets, ETA, version tags, the orb's release rules are covered
+  (58 tests); the radio behaviour is
   not, and that is where the surprises live.
 
 ## Signing
@@ -113,7 +91,7 @@ gradle :app:testDebugUnitTest :app:assembleDebug     # Gradle 8.9, JDK 17
 The GitHub workflow runs the tests, builds the APK and attaches it to a release on every push to `main`.
 
 ## Files
-- `Pure.kt` handshake, the pairing code, NFC framing, proofs, batch slots, speed and heat maths (plain JVM,
+- `Pure.kt` handshake, NFC framing, proofs, batch slots, speed and heat maths (plain JVM,
   tested)
 - `Courier.kt` Nearby transport, the proof exchange, the ring of peers
 - `TransferService.kt` the foreground service and the live notification

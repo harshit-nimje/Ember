@@ -45,7 +45,7 @@ class Handshake(val id: ByteArray, val secret: ByteArray) {
     companion object {
         const val VERSION: Byte = 1
         const val ID_LEN = 6
-        const val SECRET_LEN = 32   // must equal Code.secret().size: the receiver always arms with a code-derived secret
+        const val SECRET_LEN = 32
 
         fun fresh(rng: SecureRandom = SecureRandom()) = Handshake(
             ByteArray(ID_LEN).also { rng.nextBytes(it) },
@@ -87,48 +87,6 @@ object Apdu {
         if (reply[n - 2] != OK[0] || reply[n - 1] != OK[1]) return null
         return Handshake.parse(reply.copyOfRange(0, n - 2))
     }
-}
-
-// =====================================================================================================
-// The code
-// =====================================================================================================
-
-/**
- * The third way to link: six characters, typed by hand. It exists for phones with no NFC at all, and for anyone
- * who picked an orb off the ring and wants to be sure it is the right phone before a batch goes.
- *
- * 30 bits is thin for a secret that travels on the air, but this one does not: it is read off one screen and
- * typed into the other, it dies when the orb moves, and a wrong guess costs nothing but a failed proof. Both
- * sides turn the code into the same 32 bytes and prove the link with them exactly as a tap does ([Wire]), so
- * nothing else in the protocol changes: the tap and the code are the same promise, differently delivered.
- */
-object Code {
-    const val LEN = 6
-
-    /** No 0 or O, no 1 or I: the pairs people mistype when reading a code off another screen. */
-    const val ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-
-    fun fresh(rng: SecureRandom = SecureRandom()): String = buildString(LEN) {
-        repeat(LEN) { append(ALPHABET[rng.nextInt(ALPHABET.length)]) }
-    }
-
-    /** What someone typed, or null if it cannot be a code. Forgiving about case, spaces and dashes. */
-    fun read(raw: String): String? {
-        val clean = raw.uppercase(Locale.ROOT).filterNot { it.isWhitespace() || it == '-' }
-        if (clean.length != LEN || clean.any { it !in ALPHABET }) return null
-        return clean
-    }
-
-    /** Grouped for reading out loud: "K7M 4QP". */
-    fun spoken(code: String): String = code.chunked(3).joinToString(" ")
-
-    /** The 32 bytes both phones derive from one code. Domain-separated from a tap's random secret. */
-    fun secret(code: String): ByteArray =
-        MessageDigest.getInstance("SHA-256").digest(("ember/code/1/" + code).toByteArray(Charsets.UTF_8))
-
-    /** A handshake whose secret is the code. The id is fresh and unused: the orb you tapped is the id. */
-    fun handshake(code: String, rng: SecureRandom = SecureRandom()): Handshake =
-        Handshake(ByteArray(Handshake.ID_LEN).also { rng.nextBytes(it) }, secret(code))
 }
 
 // =====================================================================================================

@@ -37,7 +37,12 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 try {
-                    vm.phase.map { it is Phase.Send && it.files.isNotEmpty() }.distinctUntilChanged().collect { reading ->
+                    // Stays on through the link: switching it off with the phones still touching restarts NFC
+                    // polling on this side, which can bounce the screen in the middle of connecting.
+                    vm.phase.map {
+                        (it is Phase.Send && it.files.isNotEmpty()) ||
+                            (it is Phase.Linking && it.sending) || (it is Phase.Moving && it.sending)
+                    }.distinctUntilChanged().collect { reading ->
                         if (reading) readerOn() else readerOff()
                     }
                 } finally {

@@ -82,14 +82,6 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _peers = MutableStateFlow<List<Peer>>(emptyList())
     val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
 
-    /**
-     * The six characters this phone is offering while it listens, or null when it is not offering any (it is
-     * sending, or the handshake came from somewhere else). The code and the tap carry the same secret: whoever
-     * types it can link, and the proof is the same proof.
-     */
-    private val _code = MutableStateFlow<String?>(null)
-    val code: StateFlow<String?> = _code.asStateFlow()
-
     /** Where the link has got to, live (found, asked, knock, link). Shown under the word linking so a stall explains itself. */
     private val _trail = MutableStateFlow("")
     val trail: StateFlow<String> = _trail.asStateFlow()
@@ -98,8 +90,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val meter = SpeedMeter()
 
     /** The colour this phone shows up as in someone else's ring, and carries into its notification. */
-    private val colour by lazy { Colour.of(app) }
-
+    val colour by lazy { Colour.of(app) }
 
     private var mode = Mode.NEUTRAL
     private var files: List<Outgoing> = emptyList()
@@ -221,13 +212,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     private fun arm() {
-        val h = Armed.handshake ?: run {
-            // One code per arming, and the handshake's secret is derived from it, so the tap and the code are
-            // the same promise: either one proves the link, and neither is stronger than the other.
-            val c = Code.fresh()
-            _code.value = c
-            Code.handshake(c).also { Armed.handshake = it }
-        }
+        val h = Armed.handshake ?: Handshake.fresh().also { Armed.handshake = it }
         courier.receive(h, colour)
     }
 
@@ -239,10 +224,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     private fun busy() = _phase.value is Phase.Linking || _phase.value is Phase.Moving
 
-    /** Nothing is being offered any more: no tap, no code. */
+    /** Nothing is being offered any more. */
     private fun disarm() {
         Armed.handshake = null
-        _code.value = null
     }
 
     // ---- sending -----------------------------------------------------------------------------------
@@ -319,20 +303,6 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         _phase.value = Phase.Linking(true, send.files)
         startTimeout()
         courier.linkTo(p.endpointId)
-    }
-
-    /**
-     * A phone in the ring was tapped and the code it is showing was typed in: link to it and prove the link with
-     * that code. A phone that is not the one showing it cannot answer the proof, so nothing is sent to it.
-     */
-    fun linkWithCode(p: Peer, typed: String) {
-        val send = _phase.value as? Phase.Send ?: return
-        if (busy()) return
-        if (send.files.isEmpty()) { say("Pick something to send first."); return }
-        val code = Code.read(typed) ?: run { sad("That is not six letters and numbers."); return }
-        _phase.value = Phase.Linking(true, send.files)
-        startTimeout()
-        courier.linkTo(p.endpointId, Code.handshake(code))
     }
 
     // ---- receiving ---------------------------------------------------------------------------------
@@ -577,7 +547,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     private companion object {
-        const val LINK_TIMEOUT_MS = 15_000L
+        const val LINK_TIMEOUT_MS = 35_000L
         const val CLOSE_GRACE_MS = 4_000L
         const val BASE_BACKOFF_MS = 1_400L
         const val MAX_BACKOFF_MS = 15_000L
