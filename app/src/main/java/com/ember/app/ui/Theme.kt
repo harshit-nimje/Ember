@@ -8,8 +8,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.Font
@@ -20,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.core.view.WindowCompat
 import android.app.Activity
 import com.ember.app.R
+import com.ember.app.Colour
 import com.ember.app.Settings
 
 /**
@@ -27,7 +31,11 @@ import com.ember.app.Settings
  * drifts toward as a transfer gets faster. [warm] is the paper at full heat; [ember] is the glow.
  */
 @Immutable
-class Palette(val paper: Color, val dense: Color, val ink: Color, val accent: Color, val warm: Color, val ember: Color)
+class Palette(val paper: Color, val dense: Color, val ink: Color, val accent: Color, val warm: Color, val ember: Color) {
+
+    /** The same page in a different accent: the orb's colour is the app's colour. */
+    fun withAccent(c: Color) = Palette(paper, dense, ink, c, warm, ember)
+}
 
 private val LightPalette = Palette(
     paper = Color(0xFFF7F8FA),
@@ -90,7 +98,13 @@ fun EmberTheme(content: @Composable () -> Unit) {
         2 -> true
         else -> isSystemInDarkTheme()
     }
-    val p = if (dark) DarkPalette else LightPalette
+    // The accent is this phone's own orb colour, so the words match the glow. On light paper a hue at full
+    // brightness is too pale to read, so it is deepened just enough to hold; on dark paper it is left alone.
+    val ctx = LocalContext.current
+    // Read once per screen, not once per recomposition: the colour lives in SharedPreferences.
+    val orb = remember(ctx) { Color(Colour.of(ctx)) }
+    val accent = if (dark) orb else lerp(orb, Color.Black, .22f)
+    val p = (if (dark) DarkPalette else LightPalette).withAccent(accent)
     CompositionLocalProvider(
         LocalPalette provides p,
         LocalDark provides dark,
