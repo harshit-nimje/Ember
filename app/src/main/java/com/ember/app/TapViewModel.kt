@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -87,13 +88,41 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
 
     /**
-     * Whether this phone is offering an NFC link for an iPhone to read. Off by default and only ever switched on
-     * from send mode: the sending phone holds the files, so it is the one that has to be the tag.
+     * The iPhone link: null when off, [IphoneLink.url] null while the queue is still uploading. Only ever
+     * switched on from send mode, where the files are.
      */
-    private val _iphone = MutableStateFlow(false)
-    val iphone: StateFlow<Boolean> = _iphone.asStateFlow()
+    class IphoneLink(val percent: Int, val url: String? = null)
+    private val _iphone = MutableStateFlow<IphoneLink?>(null)
+    val iphone: StateFlow<IphoneLink?> = _iphone.asStateFlow()
 
-    fun setIphone(on: Boolean) { _iphone.value = on }
+    private var upload: Job? = null
+    private var uploaded: List<Outgoing> = emptyList()
+
+    fun setIphone(on: Boolean) {
+        upload?.cancel()
+        _iphone.value = null
+        if (!on) return
+        val batch = (_phase.value as? Phase.Send)?.files ?: return
+        Drop.refusal(batch)?.let { say(it); return }
+        uploaded = batch
+        _iphone.value = IphoneLink(0)
+        upload = viewModelScope.launch {
+            val job = coroutineContext[Job]
+            val url = Drop.upload(getApplication<Application>(), batch) { pct ->
+                // Arrives on the upload thread; a cancelled upload must not bring the label back.
+                _iphone.update { if (job?.isActive == true && it != null) IphoneLink(pct) else it }
+            }
+            _iphone.value = url?.let { IphoneLink(100, it) }
+            if (url == null) say("Upload failed. Check the internet.")
+        }
+    }
+
+    // A link is for one exact queue: change it, or leave send mode, and the link goes.
+    init {
+        viewModelScope.launch {
+            phase.collect { if (_iphone.value != null && (it as? Phase.Send)?.files != uploaded) setIphone(false) }
+        }
+    }
 
     /** Where the link has got to, live (found, asked, knock, link). Shown under the word linking so a stall explains itself. */
     private val _trail = MutableStateFlow("")

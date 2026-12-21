@@ -103,3 +103,20 @@ The GitHub workflow runs the tests, builds the APK and attaches it to a release 
 - `TapService.kt` receiving half of the tap (host card emulation)
 - `TapViewModel.kt` the state machine behind every screen
 - `ui/Root.kt` every screen; `ui/Theme.kt` and `Feel.kt` carried over from Still
+
+## iPhone link (test)
+
+The one road that uses the internet: in send mode, **iPhone link** uploads the queue, then the tap hands the iPhone a
+download page. Links die after an hour. 100 MB a file.
+
+```sh
+cd web
+npx wrangler login
+npx wrangler r2 bucket create ember-drop
+npx wrangler r2 bucket lifecycle add ember-drop expire --expire-days 1
+npx wrangler deploy                      # prints https://ember-drop.<you>.workers.dev
+npx wrangler secret put UPLOAD_KEY       # any long random string
+```
+
+Then add repo secrets `EMBER_LINK_BASE` (that URL) and `EMBER_UPLOAD_KEY` (that string) and build. The key ships
+inside the APK, so anyone who unpacks a public release can upload to your bucket: fine for a test, not for launch.

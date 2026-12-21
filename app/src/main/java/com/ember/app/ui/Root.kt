@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ember.app.Access
 import com.ember.app.BuildConfig
@@ -179,8 +180,10 @@ fun Root(vm: TapViewModel) {
     // A phone cannot be an NFC reader and an NFC tag at once, so this is a deliberate swap: while the iPhone
     // link is on, this phone is a tag and cannot read another Android's tag. Owned here rather than by the page
     // so a mode transition cannot leave it set after the mode has moved on.
-    LaunchedEffect(iphone, nfc) {
-        Armed.link.value = if (iphone && nfc) IPHONE_LINK else null
+    // Re-armed on every resume, because MainActivity clears it on pause.
+    LifecycleResumeEffect(iphone?.url, nfc) {
+        Armed.link.value = if (nfc) iphone?.url else null
+        onPauseOrDispose { }
     }
 
     // ---- where the orb sits ---------------------------------------------------------------------------
@@ -548,8 +551,6 @@ fun Root(vm: TapViewModel) {
     }
 }
 
-/** Where an iPhone is sent when it reads the tap. A page, not a transfer: see the README. */
-private const val IPHONE_LINK = "https://github.com/harshit-nimje/Ember"
 
 /**
  * NFC on or off. It is not a setting the app can read and be told about: it arrives as a broadcast, and a value
@@ -648,7 +649,7 @@ private fun ModePage(
     files: List<Outgoing>,
     onRemove: (Outgoing) -> Unit,
     hasPeers: Boolean = false,
-    iphone: Boolean = true,
+    iphone: TapViewModel.IphoneLink? = null,
     onIphone: (Boolean) -> Unit = {},
     nfc: Boolean = true,
 ) {
@@ -691,14 +692,15 @@ private fun ModePage(
         if (mode != Mode.NEUTRAL) {
             val label = when {
                 !nfc -> "turn NFC on"
-                mode == Mode.SEND && iphone -> "tap iPhone · stop"
-                mode == Mode.SEND -> "iPhone test"
+                mode == Mode.SEND && iphone?.url != null -> "tap iPhone · stop"
+                mode == Mode.SEND && iphone != null -> "uploading ${iphone.percent}% · stop"
+                mode == Mode.SEND -> "iPhone link"
                 else -> null
             }
             if (label != null) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = 68.dp)) {
-                    Action(label, dim = !nfc || !iphone) {
-                        if (!nfc) openNfcSettings(ctx) else onIphone(!iphone)
+                    Action(label, dim = !nfc || iphone == null) {
+                        if (!nfc) openNfcSettings(ctx) else onIphone(iphone == null)
                     }
                 }
             }

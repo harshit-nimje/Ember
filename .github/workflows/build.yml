@@ -57,6 +57,8 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EMBER_LINK_BASE: ${{ secrets.EMBER_LINK_BASE }}
+          EMBER_UPLOAD_KEY: ${{ secrets.EMBER_UPLOAD_KEY }}
         run: gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
