@@ -59,7 +59,7 @@ object Settings {
         follow = p.getBoolean("follow", true)
         iphone = p.getBoolean("iphone", true)
         name = p.getString("name", "").orEmpty().take(MAX_NAME)
-        phoneSaving = phoneSaving(application)
+        phoneSaving = systemSaving(application)
         watch(application)
     }
 
@@ -119,7 +119,7 @@ object Settings {
     fun waitForWifi(ctx: Context): Boolean = savingNow() && onMobile(ctx)
 
     /** Reading the phone's own data saver costs no permission, and is always current. */
-    fun phoneSaving(ctx: Context): Boolean = runCatching {
+    fun systemSaving(ctx: Context): Boolean = runCatching {
         ctx.getSystemService(ConnectivityManager::class.java)
             ?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
     }.getOrDefault(false)
@@ -139,7 +139,7 @@ object Settings {
      */
     private fun watch(ctx: Context) {
         val rx = object : BroadcastReceiver() {
-            override fun onReceive(c: Context?, i: Intent?) { phoneSaving = phoneSaving(ctx) }
+            override fun onReceive(c: Context?, i: Intent?) { phoneSaving = systemSaving(ctx) }
         }
         runCatching {
             ContextCompat.registerReceiver(

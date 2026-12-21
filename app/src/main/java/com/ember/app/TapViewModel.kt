@@ -195,7 +195,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         viewModelScope.launch {
             // Data saver: a version number is not worth someone's mobile data. On Wi-Fi, or with saving off,
             // nothing changes.
-            if (Settings.waitForWifi(getApplication())) return@launch
+            if (Settings.waitForWifi(getApplication<Application>())) return@launch
             val found = Update.latest(BuildConfig.VERSION_NAME) ?: return@launch
             val skipped = getApplication<Application>()
                 .getSharedPreferences("ember", android.content.Context.MODE_PRIVATE)
@@ -322,7 +322,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     private fun arm() {
         val h = Armed.handshake ?: Handshake.fresh().also { Armed.handshake = it }
-        courier.receive(h, colour, Settings.orb(getApplication()))
+        courier.receive(h, colour, Settings.orb(getApplication<Application>()))
     }
 
     /** The orb was renamed while this phone was findable: be findable under the new name from now on. */

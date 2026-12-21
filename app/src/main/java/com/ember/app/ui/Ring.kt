@@ -248,7 +248,7 @@ private fun DrawScope.wave(from: Offset, to: Offset, c: Color, phase: Float, amp
     val steps = 28
     for (i in 0..steps) {
         val t = i / steps.toFloat()
-        val swing = sin(t * PI * 3f + phase * 2f * PI) * amp * (1f - t * .35f)
+        val swing = (sin(t * PI * 3f + phase * 2f * PI) * amp * (1f - t * .35f)).toFloat()
         val p = Offset(from.x + d.x * t + nx * swing, from.y + d.y * t + ny * swing)
         if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
     }
