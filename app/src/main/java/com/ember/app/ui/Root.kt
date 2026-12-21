@@ -1,5 +1,7 @@
 package com.ember.app.ui
 
+import androidx.compose.runtime.collectAsState
+import com.ember.app.Armed
 import android.app.DownloadManager
 import android.content.Intent
 import android.net.Uri
@@ -626,6 +628,15 @@ private fun ModePage(
                         color = p.ink.copy(alpha = .3f),
                         fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 15.sp,
                     )
+                }
+            }
+        }
+        if (mode == Mode.SEND && nfc) {
+            val link by Armed.link.collectAsState()
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 68.dp)) {
+                // Test link for now: proves an iPhone reacts to the tap. It does not carry the files yet.
+                Action(if (link == null) "iPhone test" else "tap iPhone · stop", dim = link == null) {
+                    Armed.link.value = if (link == null) "https://github.com/harshit-nimje/Ember" else null
                 }
             }
         }

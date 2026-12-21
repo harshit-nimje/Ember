@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 object Armed {
     @Volatile var handshake: Handshake? = null
 
+    /** Non-null while offering a link to an iPhone. */
+    val link = MutableStateFlow<String?>(null)
+
     /** Time (elapsedRealtime) of the last touch that was answered. The view model watches it; the courier uses it. */
     val touches = MutableStateFlow(0L)
 }
@@ -23,13 +26,20 @@ object Armed {
  */
 class TapService : HostApduService() {
 
+    private var tag: Ndef? = null
+
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
-        if (commandApdu == null || !Apdu.isSelect(commandApdu)) return Apdu.UNSUPPORTED
+        if (commandApdu == null) return Apdu.UNSUPPORTED
+        if (!Apdu.isSelect(commandApdu)) {
+            val url = Armed.link.value ?: return Apdu.NOT_FOUND
+            val t = tag ?: Ndef(url).also { tag = it }
+            return t.process(commandApdu)
+        }
         val h = Armed.handshake ?: return Apdu.NOT_FOUND
         // Stamp the touch *before* the reply leaves, so by the time the sender connects we already expect it.
         Armed.touches.value = SystemClock.elapsedRealtime()
         return Apdu.reply(h)
     }
 
-    override fun onDeactivated(reason: Int) {}
+    override fun onDeactivated(reason: Int) { tag = null }
 }

@@ -1,6 +1,8 @@
 package com.ember.app
 
+import android.content.ComponentName
 import android.content.Intent
+import android.nfc.cardemulation.CardEmulation
 import android.net.Uri
 import android.nfc.NfcAdapter
 import android.nfc.Tag
@@ -17,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.ember.app.ui.EmberTheme
 import com.ember.app.ui.Root
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -39,13 +42,18 @@ class MainActivity : ComponentActivity() {
                 try {
                     // Stays on through the link: switching it off with the phones still touching restarts NFC
                     // polling on this side, which can bounce the screen in the middle of connecting.
-                    vm.phase.map {
-                        (it is Phase.Send && it.files.isNotEmpty()) ||
+                    combine(vm.phase, Armed.link) { it, link ->
+                        // A reader cannot also be a tag, so reader mode is off while offering the iPhone link.
+                        if (it !is Phase.Send) Armed.link.value = null
+                        prefer(link != null && it is Phase.Send)
+                        (it is Phase.Send && it.files.isNotEmpty() && link == null) ||
                             (it is Phase.Linking && it.sending) || (it is Phase.Moving && it.sending)
                     }.distinctUntilChanged().collect { reading ->
                         if (reading) readerOn() else readerOff()
                     }
                 } finally {
+                    Armed.link.value = null
+                    prefer(false)
                     readerOff()
                 }
             }
@@ -126,6 +134,16 @@ class MainActivity : ComponentActivity() {
                 NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS,
             null,
         )
+    }
+
+    /** Some phones route the NDEF AID elsewhere unless the foreground app claims it. */
+    private fun prefer(on: Boolean) {
+        val nfc = NfcAdapter.getDefaultAdapter(this) ?: return
+        try {
+            val card = CardEmulation.getInstance(nfc)
+            if (on) card.setPreferredService(this, ComponentName(this, TapService::class.java))
+            else card.unsetPreferredService(this)
+        } catch (e: Exception) { }   // no HCE on this phone
     }
 
     private fun readerOff() {
