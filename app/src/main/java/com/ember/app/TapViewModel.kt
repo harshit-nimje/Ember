@@ -37,7 +37,11 @@ sealed interface Phase {
     /** The phones touched; the link is being proven. */
     class Linking(val sending: Boolean, val files: List<Outgoing>) : Phase
 
-    /** [done] and [total] are bytes across the whole batch, not the current file. */
+    /**
+     * [done] and [total] are bytes across the whole batch, not the current file. When one batch is going to
+     * several phones, [targets] names them in the order they will be served and [at] is the one being served
+     * right now; with a single phone both stay empty and the page draws exactly what it always did.
+     */
     data class Moving(
         val sending: Boolean,
         val index: Int,
@@ -46,6 +50,8 @@ sealed interface Phase {
         val done: Long,
         val total: Long,
         val speed: Double,
+        val targets: List<String> = emptyList(),
+        val at: Int = 0,
     ) : Phase
 
     class Done(
@@ -88,6 +94,21 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
 
     /**
+     * One phone in a multi-send: the orbs a fan connected, in the order the finger swept them. They are served
+     * one after another, because the radio is point-to-point; the queue is what makes that wait read as a queue
+     * instead of as a stall.
+     */
+    class Target(val id: String, val name: String, val colour: Int, val endpointId: String)
+
+    /** The orbs this batch is being handed to, in order. Empty for an ordinary one-phone send. */
+    private val _queue = MutableStateFlow<List<Target>>(emptyList())
+    val queue: StateFlow<List<Target>> = _queue.asStateFlow()
+
+    /** Which of [queue] is being served right now. */
+    private val _at = MutableStateFlow(0)
+    val at: StateFlow<Int> = _at.asStateFlow()
+
+    /**
      * The iPhone link: null when off, [IphoneLink.url] null while the queue is still uploading. Only ever
      * switched on from send mode, where the files are.
      */
@@ -102,13 +123,17 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         upload?.cancel()
         _iphone.value = null
         if (!on) return
+        if (!Settings.iphone) { say("The iPhone handoff is off in settings."); return }
         val batch = (_phase.value as? Phase.Send)?.files ?: return
         Drop.refusal(batch)?.let { say(it); return }
+        // This upload is the app's only use of a network for a file, so data saver is exactly about it.
+        val app = getApplication<Application>()
+        if (Settings.waitForWifi(app)) { say("Data saver: the iPhone handoff waits for Wi-Fi."); return }
         uploaded = batch
         _iphone.value = IphoneLink(0)
         upload = viewModelScope.launch {
             val job = coroutineContext[Job]
-            val url = Drop.upload(getApplication<Application>(), batch) { pct ->
+            val url = Drop.upload(app, batch) { pct ->
                 // Arrives on the upload thread; a cancelled upload must not bring the label back.
                 _iphone.update { if (job?.isActive == true && it != null) IphoneLink(pct) else it }
             }
@@ -168,6 +193,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     /** Asked once per launch. Failure is silence: no internet is the normal case, not an error to report. */
     private fun lookForNewer() {
         viewModelScope.launch {
+            // Data saver: a version number is not worth someone's mobile data. On Wi-Fi, or with saving off,
+            // nothing changes.
+            if (Settings.waitForWifi(getApplication())) return@launch
             val found = Update.latest(BuildConfig.VERSION_NAME) ?: return@launch
             val skipped = getApplication<Application>()
                 .getSharedPreferences("ember", android.content.Context.MODE_PRIVATE)
@@ -253,6 +281,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         // Leaving send mode is a cancel, and a cancel leaves nothing behind: the next send starts clean.
         val cancelledSend = mode == Mode.SEND && m != Mode.SEND
         if (cancelledSend) { files = emptyList(); already = emptyList() }
+        clearQueue()
         if (mode == m && !cancelledSend) {
             // Already here: nothing to re-arm, but a drag is deliberate, so it also dismisses a result page.
             if (_phase.value is Phase.Done || _phase.value is Phase.Lost) _phase.value = resting()
@@ -270,6 +299,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     private fun cancelTransfer() {
         arrived = 0
+        clearQueue()
         timeout?.cancel()
         rearmJob?.cancel()
         courier.stop()
@@ -292,8 +322,22 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     private fun arm() {
         val h = Armed.handshake ?: Handshake.fresh().also { Armed.handshake = it }
-        courier.receive(h, colour)
+        courier.receive(h, colour, Settings.orb(getApplication()))
     }
+
+    /** The orb was renamed while this phone was findable: be findable under the new name from now on. */
+    fun nameChanged() {
+        if (mode == Mode.RECEIVE && !busy()) syncRadio()
+    }
+
+    /** Nothing is on its way to a fan of orbs any more. */
+    private fun clearQueue() {
+        if (_queue.value.isEmpty() && _at.value == 0) return
+        _queue.value = emptyList()
+        _at.value = 0
+    }
+
+    private fun names(): List<String> = _queue.value.map { it.name }
 
     private fun resting(): Phase = when (mode) {
         Mode.NEUTRAL -> Phase.Neutral
@@ -382,9 +426,29 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         val send = _phase.value as? Phase.Send ?: return
         if (busy()) return
         if (send.files.isEmpty()) { say("Pick something to send first."); return }
+        clearQueue()
         _phase.value = Phase.Linking(true, send.files)
         startTimeout()
         courier.linkTo(p.endpointId)
+    }
+
+    /**
+     * A fan of orbs was let go: hand the batch to every one of them, one after another. One orb is just [link],
+     * so a single send never grows a queue it does not need.
+     */
+    fun linkAll(ps: List<Peer>) {
+        val send = _phase.value as? Phase.Send ?: return
+        if (busy()) return
+        val unique = ps.distinctBy { it.id }
+        if (unique.isEmpty()) return
+        if (send.files.isEmpty()) { say("Pick something to send first."); return }
+        if (unique.size == 1) { link(unique[0]); return }
+        val q = unique.map { Target(it.id, it.name.ifEmpty { "a phone" }, it.colour, it.endpointId) }
+        _queue.value = q
+        _at.value = 0
+        _phase.value = Phase.Linking(true, send.files)
+        startTimeout()
+        courier.linkTo(q[0].endpointId)
     }
 
     // ---- receiving ---------------------------------------------------------------------------------
@@ -404,6 +468,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     fun again() {
         timeout?.cancel()
         courier.stop()
+        clearQueue()
         if (mode == Mode.SEND && files.isEmpty()) mode = Mode.NEUTRAL
         tries = 0
         _phase.value = resting()
@@ -414,6 +479,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     fun leave() {
         timeout?.cancel()
         courier.stop()
+        clearQueue()
         files = emptyList()
         already = emptyList()
         mode = Mode.NEUTRAL
@@ -460,6 +526,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
      */
     private fun failedAttempt(why: String) {
         timeout?.cancel()
+        clearQueue()
         disarm()
         // What already got there stays there: a retry sends only the rest.
         already = already + files.take(arrived)
@@ -552,7 +619,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         // The receiver adds each file's size as it lands; the sender never did, so file 2's progress used to
         // start again from zero. Every file starts where the ones before it ended.
         doneBefore = Batch.before(files.map { it.meta.size }, index)
-        val moving = Phase.Moving(true, index, count, name, doneBefore, total, meter.bytesPerSec)
+        val moving = Phase.Moving(true, index, count, name, doneBefore, total, meter.bytesPerSec, names(), _at.value)
         _phase.value = moving
         if (index == 0) Live.begin(getApplication())
         live(moving)
@@ -568,7 +635,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             doneBefore = 0L
             total = bytes
         }
-        val moving = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec)
+        val moving = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec, names(), _at.value)
         _phase.value = moving
         if (index == 0) Live.begin(getApplication())
         live(moving)
@@ -638,6 +705,36 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         already = emptyList()
         val p = _phase.value as? Phase.Moving ?: return
         timeout?.cancel()
+
+        // The next orb of the fan: same batch, a new link. One link at a time is the radio's own rule, so the
+        // queue moves on only once this phone has every byte. The page keeps the queue, so the beat between
+        // two phones reads as a queue and not as a stall.
+        val next = _queue.value.getOrNull(_at.value + 1)
+        if (next != null) {
+            _at.value = _at.value + 1
+            startedAt = SystemClock.elapsedRealtime()
+            doneBefore = 0L
+            total = files.sumOf { it.meta.size }
+            meter.reset()
+            _phase.value = Phase.Moving(
+                sending = true,
+                index = 0,
+                count = files.size,
+                name = files.firstOrNull()?.meta?.name.orEmpty(),
+                done = 0L,
+                total = total,
+                speed = 0.0,
+                targets = names(),
+                at = _at.value,
+            )
+            viewModelScope.launch {
+                delay(NEXT_MS)          // let the finished link go before asking for the next one
+                if (_phase.value is Phase.Moving) { startTimeout(); courier.retarget(next.endpointId) }
+            }
+            return
+        }
+
+        clearQueue()
         val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
         val mime = files.firstOrNull()?.meta?.mime ?: "application/octet-stream"
         val done = Phase.Done(
@@ -674,6 +771,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     override fun failed(why: String) {
         timeout?.cancel()
+        clearQueue()
         disarm()
         Live.end()
         val said = withTrail(why)
@@ -700,6 +798,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         const val CLOSE_GRACE_MS = 4_000L
         const val STALL_MS = 60_000L
         const val NOTICE_MS = 500L
+        const val NEXT_MS = 900L
         const val BASE_BACKOFF_MS = 1_400L
         const val MAX_BACKOFF_MS = 15_000L
         const val SAD_MS = 2_600L

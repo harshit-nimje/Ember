@@ -9,6 +9,9 @@
     <!-- The only network use in the app: asking the repo whether a newer release exists. Transfers never
          touch it. A phone with no internet simply never hears about an update. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only ever read, never used to move a file: data saver needs to know whether this is a metered mobile
+         link, and whether the phone's own data saver is on. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Only ever used to hand a downloaded update to the system installer, which still asks the person. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

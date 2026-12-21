@@ -7,15 +7,20 @@ import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.core.view.WindowCompat
+import android.app.Activity
 import com.ember.app.R
+import com.ember.app.Settings
 
 /**
  * The palette is Still's, unchanged: near-black paper, one periwinkle accent, and ember, the colour the page
@@ -42,6 +47,9 @@ internal val DarkPalette = Palette(
 )
 
 val LocalPalette = staticCompositionLocalOf { LightPalette }
+
+/** Whether the page is dark right now, after the person's choice in settings. */
+val LocalDark = staticCompositionLocalOf { false }
 
 /** Every movement in the app eases out slowly, like settling. */
 val Soft = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
@@ -76,13 +84,33 @@ object Type {
 
 @Composable
 fun EmberTheme(content: @Composable () -> Unit) {
-    val p = if (isSystemInDarkTheme()) DarkPalette else LightPalette
+    // The look is a choice now, not only the phone's: system, light or dark, from the sheet behind the orb.
+    val dark = when (Settings.theme) {
+        1 -> false
+        2 -> true
+        else -> isSystemInDarkTheme()
+    }
+    val p = if (dark) DarkPalette else LightPalette
     CompositionLocalProvider(
         LocalPalette provides p,
+        LocalDark provides dark,
         LocalTextSelectionColors provides TextSelectionColors(
             handleColor = p.accent,
             backgroundColor = p.accent.copy(alpha = 0.25f),
         ),
         content = content,
     )
+    SystemBars(dark)
+}
+
+/** Status and navigation bar icons that stay readable on whatever the page is right now. */
+@Composable
+fun SystemBars(dark: Boolean) {
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val c = WindowCompat.getInsetsController(window, view)
+        c.isAppearanceLightStatusBars = !dark
+        c.isAppearanceLightNavigationBars = !dark
+    }
 }

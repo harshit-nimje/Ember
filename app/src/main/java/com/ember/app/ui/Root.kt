@@ -9,7 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
-import android.provider.Settings
+import android.provider.Settings as PhoneSettings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +22,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -40,7 +39,6 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -62,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -89,13 +89,11 @@ import com.ember.app.Orb
 import com.ember.app.Outgoing
 import com.ember.app.Phase
 import com.ember.app.Progress
+import com.ember.app.Settings
 import com.ember.app.TapViewModel
 import kotlinx.coroutines.delay
 import java.time.LocalTime
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private val PagePad = 28.dp
 
@@ -159,6 +157,7 @@ fun Root(vm: TapViewModel) {
     val note by vm.note.collectAsStateWithLifecycle()
     val sad by vm.sad.collectAsStateWithLifecycle()
     val peers by vm.peers.collectAsStateWithLifecycle()
+    val queue by vm.queue.collectAsStateWithLifecycle()
     val trail by vm.trail.collectAsStateWithLifecycle()
     val newer by vm.newer.collectAsStateWithLifecycle()
     val installing by vm.installing.collectAsStateWithLifecycle()
@@ -225,6 +224,30 @@ fun Root(vm: TapViewModel) {
     val busy = phase is Phase.Linking || phase is Phase.Moving
     val movable = phase !is Phase.NeedAccess && !busy
     BackHandler(enabled = busy) {}
+
+    // ---- the sheet behind the orb ---------------------------------------------------------------------
+
+    // One value is the sheet: 0 closed, 1 open, and the finger writes it directly while dragging, so the page
+    // follows the swipe instead of waiting for it to end. Letting go past a third of the way settles it open.
+    var sheet by remember { mutableFloatStateOf(0f) }
+    var sheetWanted by remember { mutableStateOf(false) }
+    var sheetHeld by remember { mutableStateOf(false) }
+    var pageW by remember { mutableIntStateOf(1) }
+    LaunchedEffect(sheetWanted, sheetHeld) {
+        if (sheetHeld) return@LaunchedEffect            // the finger is in charge; stop a glide mid-flight
+        val to = if (sheetWanted) 1f else 0f
+        val from = sheet
+        if (from == to) return@LaunchedEffect
+        val start = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val t = ((now - start) / 1_000_000f) / 340f
+            sheet = from + (to - from) * Soft.transform(t.coerceIn(0f, 1f))
+            if (t >= 1f) break
+        }
+        sheet = to
+    }
+    BackHandler(enabled = sheetWanted || sheet > 0f) { sheetWanted = false }
 
     // ---- the stage: heat, the orb, the bloom ----------------------------------------------------------
 
@@ -325,6 +348,7 @@ fun Root(vm: TapViewModel) {
     Box(
         Modifier
             .fillMaxSize()
+            .onSizeChanged { pageW = it.width.coerceAtLeast(1) }
             .drawBehind {
                 val tint = lerp(Color(vm.colour), p.ember, heat)
                 val glow = if (sad != null) lerp(tint, Color(0xFF7C7C86), .65f) else tint
@@ -422,43 +446,38 @@ fun Root(vm: TapViewModel) {
                         },
                     )
                 }
+                // Up and down is the mode; right is the sheet. Two axes, so the two gestures never argue: a
+                // drag that is not mostly sideways is left for the orb's own vertical drag to take.
+                .pointerInput(movable) {
+                    if (!movable) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { sheetHeld = true },
+                        onHorizontalDrag = { _, dx -> sheet = (sheet + dx / pageW).coerceIn(0f, 1f) },
+                        onDragEnd = {
+                            sheetHeld = false
+                            sheetWanted = sheet > .35f
+                        },
+                        onDragCancel = { sheetHeld = false; sheetWanted = sheet > .35f },
+                    )
+                }
         )
 
-        // The ring: every phone nearby, in the colour it chose, drifting around the orb. Tap one to link to it
-        // instead of touching it. This is the road for phones with no NFC, and the faster one when you can see
-        // the phone you mean.
+        // The ring: every phone nearby, in the colour it chose, drifting around the orb, with the name its orb
+        // goes by once there is more than one to tell apart. Tap one to link to it instead of touching it — the
+        // road for phones with no NFC, and the faster one when you can see the phone you mean. Drag from one orb
+        // through others and let go to send to all of them; while that queue is being served, the ring shows the
+        // queue itself.
         val send = phase as? Phase.Send
-        if (send != null && peers.isNotEmpty()) {
-            val shown = peers.take(7)
-            shown.forEachIndexed { i, peer -> key(peer.id) {
-                // A phone that has just appeared swells into place.
-                val born = remember { Animatable(0f) }
-                LaunchedEffect(Unit) { born.animateTo(1f, tween(900, easing = Soft)) }
-                val angle = (-90.0 + i * (360.0 / shown.size)) * PI / 180.0
-                val wobble = (sin(breath.value * 2 * PI + i) * 5.0).toFloat()
-                Box(
-                    Modifier
-                        .align(Alignment.Center)
-                        .offset {
-                            val r = 128.dp.toPx() + wobble.dp.toPx()
-                            IntOffset(
-                                (cos(angle) * r).roundToInt(),
-                                (sin(angle) * r + orbY).roundToInt(),
-                            )
-                        }
-                        .size(64.dp)
-                        .pointerInput(peer.endpointId) {
-                            detectTapGestures {
-                                Feel.press(view)
-                                vm.link(peer)
-                            }
-                        }
-                ) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        orb(Color(peer.colour), center, size.minDimension * .44f * born.value, born.value, breath.value)
-                    }
-                }
-            } }
+        if ((send != null && peers.isNotEmpty()) || (queue.isNotEmpty() && busy)) {
+            Ring(
+                peers = if (send != null) peers else emptyList(),
+                queue = queue,
+                moving = busy,
+                orbY = drawnY,
+                breath = breath.value,
+                onTap = { vm.link(it) },
+                onFan = { vm.linkAll(it) },
+            )
         }
 
         AnimatedContent(
@@ -497,6 +516,10 @@ fun Root(vm: TapViewModel) {
                     .padding(20.dp),
             )
         }
+
+        // The page behind the orb. Composed only while some of it is on screen, and sliding on the very value
+        // the finger wrote, so a swipe that is let go early goes back without a jump.
+        SettingsSheet(open = sheet, onClose = { sheetWanted = false }, vm = vm)
 
         // The build and what it can see, in the corner. Small enough to ignore, exact enough to end an argument
         // about which version is installed and whether discovery is finding anything.
@@ -579,12 +602,12 @@ private fun nfcOn(): Boolean {
 
 private fun openNfcSettings(ctx: Context) {
     runCatching {
-        ctx.startActivity(Intent(Settings.ACTION_NFC_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        ctx.startActivity(Intent(PhoneSettings.ACTION_NFC_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 
 /** A glow, a core lit from the upper left, and a hairline ring that widens as it breathes. */
-private fun DrawScope.orb(c: Color, at: Offset, r: Float, a: Float, b: Float) {
+internal fun DrawScope.orb(c: Color, at: Offset, r: Float, a: Float, b: Float) {
     if (r <= 1f) return
     drawCircle(
         Brush.radialGradient(
@@ -689,7 +712,7 @@ private fun ModePage(
         }
         // The iPhone handoff, in send mode where the files are. Never hidden silently: with NFC off the corner
         // says so and opens the switch, instead of the control simply not being there.
-        if (mode != Mode.NEUTRAL) {
+        if (mode != Mode.NEUTRAL && Settings.iphone) {
             val label = when {
                 !nfc -> "turn NFC on"
                 mode == Mode.SEND && iphone?.url != null -> "tap iPhone · stop"
@@ -794,6 +817,58 @@ private fun MovingPage(m: Phase.Moving, heat: Float) {
                 style = TextStyle(fontFeatureSettings = "tnum"),
             )
         }
+
+        // One batch, several phones: they stand in line, each with its own bar, because the radio serves them
+        // one at a time. The one being served fills; the ones behind it wait their turn in the same place.
+        if (m.targets.size > 1) {
+            val frac = if (m.total > 0) (m.done.toFloat() / m.total).coerceIn(0f, 1f) else 0f
+            Column(Modifier.align(Alignment.BottomStart).padding(bottom = 78.dp)) {
+                m.targets.forEachIndexed { i, who -> QueueRow(who, i, m.at, frac) }
+            }
+        }
+    }
+}
+
+/** One phone in the queue: its name, where it has got to, and a hairline that fills. */
+@Composable
+private fun QueueRow(name: String, index: Int, at: Int, frac: Float) {
+    val p = LocalPalette.current
+    val done = index < at
+    val live = index == at
+    val fill = when {
+        done -> 1f
+        live -> frac
+        else -> 0f
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                name,
+                color = p.ink.copy(alpha = if (live) .8f else .38f),
+                fontFamily = Type.serif(if (live) 400 else 300),
+                fontWeight = FontWeight(if (live) 400 else 300), fontSize = 16.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                when {
+                    done -> "sent"
+                    live -> "${(frac * 100).roundToInt()}%"
+                    else -> "waiting"
+                },
+                color = p.ink.copy(alpha = .3f),
+                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 13.sp,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Box(
+            Modifier.fillMaxWidth().height(1.dp).drawBehind {
+                drawRect(p.ink.copy(alpha = .12f))
+                if (fill > 0f) drawRect(p.ember.copy(alpha = .85f), size = Size(size.width * fill, size.height))
+            }
+        )
     }
 }
 
