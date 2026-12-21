@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Feel.init(this)
+        Settings.init(application)      // before the first frame: the look and the orb's name come from here
         if (savedInstanceState == null) takeShare(intent)
         setContent { EmberTheme { Root(vm) } }
 

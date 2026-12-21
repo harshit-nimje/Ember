@@ -87,4 +87,13 @@ object Feel {
 
     /** A quiet "yes": nearby access allowed. */
     fun begin(v: View) { play(Cue.CONFIRM); buzz(v, confirm) }
+
+    /** A row in the settings sheet stepped one notch: the dial's own click, softer than a press. */
+    fun dial(v: View) { play(Cue.TICK, 1.6f, .55f); buzz(v, HapticFeedbackConstants.CLOCK_TICK) }
+
+    /** A switch went on or off: up for on, down for off, so the two sound different without being told apart. */
+    fun select(v: View, on: Boolean) {
+        play(Cue.TICK, if (on) 1.5f else .9f, .8f)
+        buzz(v, HapticFeedbackConstants.VIRTUAL_KEY)
+    }
 }

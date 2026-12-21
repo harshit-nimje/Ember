@@ -29,8 +29,8 @@ import com.google.android.gms.nearby.connection.Strategy
 /** A file the sender has queued: where to read it, and what to call it on the other side. */
 class Outgoing(val uri: Uri, val meta: Meta)
 
-/** Another phone in the room, as seen before anything is connected: its public id, where to reach it, its colour. */
-class Peer(val id: String, val endpointId: String, val colour: Int)
+/** Another phone in the room, as seen before anything is connected: its public id, where to reach it, its colour, and the name its orb goes by. */
+class Peer(val id: String, val endpointId: String, val colour: Int, val name: String = "")
 
 /**
  * The radio. The tap decided *who*; this moves the bytes (Nearby Connections: BLE to find each other, then it
@@ -138,9 +138,9 @@ class Courier(context: Context, private val out: Out) {
 
     // ---- entry points ------------------------------------------------------------------------------
 
-    /** Be findable under [h]'s public id, in [colour], until a touch comes. */
-    fun receive(h: Handshake, colour: Int) {
-        val name = Tag.encode(h.name, colour)
+    /** Be findable under [h]'s public id, in [colour], called [orb], until a touch comes. */
+    fun receive(h: Handshake, colour: Int, orb: String = "") {
+        val name = Tag.encode(h.name, colour, orb)
         if (role == Role.RECEIVE && advertisingId == name) {
             // Already findable under this id, so the radio is left alone; only the secret is new, and it has to
             // be adopted or this side would check the next proof against the old one and refuse the sender.
@@ -285,9 +285,10 @@ class Courier(context: Context, private val out: Out) {
 
     private val finder = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
-            val id = Tag.id(info.endpointName)
+            val n = info.endpointName
+            val id = Tag.id(n)
             found[id] = endpointId
-            peers[id] = Peer(id, endpointId, Tag.colour(info.endpointName))
+            peers[id] = Peer(id, endpointId, Tag.colour(n), Tag.name(n))
             mark("found")
             out.peers(peers.values.toList())
             connectIfReady()
@@ -306,6 +307,26 @@ class Courier(context: Context, private val out: Out) {
         requested = true
         hand = null
         request(endpointId)
+    }
+
+    /**
+     * One phone has the whole batch; aim the same batch at the next one. The radio is P2P_POINT_TO_POINT — one
+     * link at a time is its own rule, and also the fastest link it offers — so a queue of phones moves one by
+     * one instead of competing for the same radio. Everything that belonged to the finished link is dropped
+     * here; [files] and the discovery that found the other phones are kept, so nothing has to be looked up
+     * again.
+     */
+    fun retarget(next: String) {
+        if (role != Role.SEND) return
+        finished = false
+        main.removeCallbacks(redo)
+        peer?.let { client.disconnectFromEndpoint(it) }
+        dropLink()
+        requested = false
+        sendIndex = 0
+        attempts = 0
+        filePayloadId = 0L
+        linkTo(next)
     }
 
     /** One try at linking. A try that fails or hangs is torn down and made again, [ATTEMPTS] times. */

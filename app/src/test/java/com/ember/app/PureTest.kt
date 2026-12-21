@@ -398,6 +398,45 @@ class TagTest {
         assertEquals(0xFF8E9CFF.toInt(), Tag.colour(""))
     }
 
+    // ---- the orb's name -----------------------------------------------------------------------------
+
+    @Test fun theOrbsNameRidesAlongAndComesBackWhole() {
+        val tag = Tag.encode("a1b2c3d4e5f6", 0xFF63D9B6.toInt(), "maya's pixel")
+        assertEquals("a1b2c3d4e5f6", Tag.id(tag))
+        assertEquals(0xFF63D9B6.toInt(), Tag.colour(tag))
+        assertEquals("maya's pixel", Tag.name(tag))
+    }
+
+    @Test fun aPhoneThatSendsNoNameStillParses() {
+        val old = "a1b2c3d4e5f6~63d9b6"
+        assertEquals("a1b2c3d4e5f6", Tag.id(old))
+        assertEquals(0xFF63D9B6.toInt(), Tag.colour(old))
+        assertEquals("", Tag.name(old))
+        assertEquals("", Tag.name("a1b2c3d4e5f6"))
+    }
+
+    @Test fun aNameCannotBreakTheTagItTravelsIn() {
+        // The separator is the wire format: a name carrying one would cut the tag short, so it never leaves
+        // this phone with one in it.
+        val tag = Tag.encode("a1b2c3d4e5f6", 0xFF63D9B6.toInt(), "pixel~7~pro")
+        assertEquals("a1b2c3d4e5f6", Tag.id(tag))
+        assertEquals(0xFF63D9B6.toInt(), Tag.colour(tag))
+        assertEquals("pixel 7 pro", Tag.name(tag))
+        assertEquals(2, tag.count { it == '~' })
+    }
+
+    @Test fun aLongNameIsCutAndNewlinesAreFolded() {
+        val tag = Tag.encode("a1b2c3d4e5f6", 0xFF63D9B6.toInt(), "a\n" + "b".repeat(60))
+        assertEquals(Tag.MAX_NAME, Tag.name(tag).length)
+        assertFalse(Tag.name(tag).contains('\n'))
+    }
+
+    @Test fun theWholeTagStaysWellInsideNearbysLimit() {
+        // 131 bytes is Nearby's endpoint name cap; the id, the colour and a full name leave plenty of room.
+        val tag = Tag.encode(Handshake.fresh().name, 0xFFFFFFFF.toInt(), "w".repeat(200))
+        assertTrue(tag.length < 60)
+    }
+
     // ---- the code -----------------------------------------------------------------------------------
 
 

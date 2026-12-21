@@ -240,25 +240,40 @@ object Progress {
 }
 
 /**
- * What a phone advertises itself as: its public id, and the colour it wants to be seen as. The id is what the
- * tap hands over and what a ring of orbs links by; the colour is only decoration, but it is the one thing that
- * makes two phones in the same room tell each other apart before anything is connected.
+ * What a phone advertises itself as: its public id, the colour it wants to be seen as, and the name its orb
+ * goes by. The id is what the tap hands over and what a ring of orbs links by; the colour is only decoration,
+ * but it is the one thing that makes two phones in the same room tell each other apart before anything is
+ * connected. The name is what a ring of several orbs labels itself with.
  *
- * Format: `<12 hex id>~<6 hex RGB>`. Anything that does not parse keeps the id and falls back to the accent.
+ * Format: `<12 hex id>~<6 hex RGB>~<name>`. A phone that sends no name (or an older build) still parses: the
+ * name comes back empty and the ring draws nothing where a label would be.
  */
 object Tag {
     private const val SEP = '~'
     private const val FALLBACK = 0xFF8E9CFF.toInt()
 
-    fun encode(id: String, colour: Int): String =
-        id + SEP + (colour and 0xFFFFFF).toString(16).padStart(6, '0')
+    fun encode(id: String, colour: Int, name: String = ""): String =
+        id + SEP + (colour and 0xFFFFFF).toString(16).padStart(6, '0') + SEP + clean(name)
 
     fun id(name: String): String = name.substringBefore(SEP)
 
     fun colour(name: String): Int {
-        val rgb = name.substringAfter(SEP, "").toIntOrNull(16) ?: return FALLBACK
+        val rgb = name.substringAfter(SEP, "").substringBefore(SEP).toIntOrNull(16) ?: return FALLBACK
         return 0xFF000000.toInt() or (rgb and 0xFFFFFF)
     }
+
+    /** The name that rode along, or "" for a phone that does not send one. */
+    fun name(tag: String): String = clean(tag.substringAfter(SEP).substringAfter(SEP, ""))
+
+    /**
+     * The separator is the wire format and Nearby caps how long an endpoint name may be, so both are handled
+     * here rather than at every caller: a name is never able to break the parse it travels in.
+     */
+    private fun clean(v: String): String =
+        v.replace(SEP, ' ').replace('\n', ' ').trim().take(MAX_NAME)
+
+    /** Long enough for a phone's model name, short enough to leave the tag well inside Nearby's limit. */
+    const val MAX_NAME = 24
 }
 
 /** Where a file sits inside a batch. Progress, speed and the bead are all measured across the whole batch. */
