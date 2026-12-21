@@ -3,6 +3,8 @@ package com.ember.app.ui
 import android.app.DownloadManager
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.nfc.NfcAdapter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -386,7 +388,7 @@ fun Root(vm: TapViewModel) {
                             Feel.press(view)
                             when (vm.phase.value) {
                                 is Phase.Send -> pick.launch(arrayOf("*/*"))
-                                is Phase.Receive -> vm.say("Touch a phone that has a file.")
+                                is Phase.Receive -> vm.say("Waiting for a phone that has a file.")
                                 is Phase.Neutral -> vm.say("Up to send. Down to receive.")
                                 else -> {}
                             }
@@ -587,7 +589,10 @@ private fun ModePage(
         if (mode != Mode.NEUTRAL) return@LaunchedEffect
         while (true) { delay(BeatMs); beat++ }
     }
-    val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files, hasPeers)
+    val ctx = LocalContext.current
+    val nfc = NfcAdapter.getDefaultAdapter(ctx)?.isEnabled == true
+    val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled != false
+    val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files, hasPeers, nfc, wifi)
 
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
         if (mode != Mode.NEUTRAL) {
@@ -614,13 +619,18 @@ private fun ModePage(
     }
 }
 
-private fun defaultLine(mode: Mode, files: List<Outgoing>, hasPeers: Boolean): String = when (mode) {
+private fun defaultLine(mode: Mode, files: List<Outgoing>, hasPeers: Boolean, nfc: Boolean, wifi: Boolean): String = when (mode) {
     Mode.NEUTRAL -> "up to send, down to receive"
-    Mode.RECEIVE -> "touch a phone that has a file"
+    Mode.RECEIVE -> when {
+        !wifi -> "turn Wi-Fi on for speed. no network needed"
+        nfc -> "touch a phone that has a file"
+        else -> "waiting. the sender taps your glow"
+    }
     Mode.SEND -> when {
         files.isEmpty() -> "tap the glow to choose files"
-        hasPeers -> "touch a phone, or tap a glow"
-        else -> "touch the other phone"
+        !wifi -> "turn Wi-Fi on for speed. no network needed"
+        hasPeers -> if (nfc) "touch a phone, or tap a glow" else "tap a glow to send"
+        else -> if (nfc) "touch the other phone" else "looking for phones. put the other in receive"
     }
 }
 

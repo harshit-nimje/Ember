@@ -56,6 +56,10 @@ class Courier(context: Context, private val out: Out) {
     interface Out {
         /** Sender only: file [index] of [count] is starting. */
         fun outbound(index: Int, count: Int, name: String)
+        /** Receiver only: a sender is linking to this phone. */
+        fun knock()
+        /** Sender only: the receiver has file [index] whole. */
+        fun delivered(index: Int)
         /** Receiver only: file [index] of [count] is announced, and the batch is [bytes] long in total. */
         fun meta(m: Meta, index: Int, count: Int, bytes: Long)
         fun progress(index: Int, done: Long, total: Long)
@@ -112,6 +116,7 @@ class Courier(context: Context, private val out: Out) {
     private var target: String? = null      // sender: the endpoint being linked to
     private var attempts = 0
     private var linked = false
+    private var toldAt = 0L                 // receiver: when progress was last reported
     private var filePayloadId = 0L
     private var sendIndex = 0
 
@@ -177,7 +182,7 @@ class Courier(context: Context, private val out: Out) {
     /** The touch happened: [h] is the receiver we meant. */
     fun touched(h: Handshake) {
         // Never a silent no-op: the page is already saying "linking", so a dead end has to say so too.
-        if (role != Role.SEND) { out.retry("Not looking for phones yet. Touch again."); return }
+        if (role != Role.SEND) { out.retry("Not looking for phones yet. Try again."); return }
         hand = h
         connectIfReady()
         if (!requested) rescanSoon()
@@ -297,7 +302,7 @@ class Courier(context: Context, private val out: Out) {
         if (role != Role.SEND || linked) return@Runnable
         client.disconnectFromEndpoint(id)
         dropLink()
-        if (attempts < ATTEMPTS) request(id) else out.retry("Couldn't link. Touch again.")
+        if (attempts < ATTEMPTS) request(id) else out.retry("Couldn't link. Try again.")
     }
 
     private fun redoIn(ms: Long) {
@@ -335,6 +340,8 @@ class Courier(context: Context, private val out: Out) {
             // message below, so the link would come up and then say nothing at all.
             auth = info.rawAuthenticationToken ?: EMPTY
             mark("knock")
+            // The other side has answered. Accepting can take a while, so stop the clock that would tear it down.
+            if (role == Role.SEND) redoIn(ACCEPT_MS) else out.knock()
             client.acceptConnection(endpointId, payloads)
         }
 
@@ -403,33 +410,46 @@ class Courier(context: Context, private val out: Out) {
             val mine = if (role == Role.SEND) filePayloadId else incomingId
             if (mine == 0L || update.payloadId != mine) return
             when (update.status) {
-                PayloadTransferUpdate.Status.IN_PROGRESS ->
-                    out.progress(sendIndex, update.bytesTransferred, update.totalBytes)
+                PayloadTransferUpdate.Status.IN_PROGRESS -> {
+                    // Only the receiver knows what has really landed. It draws that and tells the sender.
+                    val now = SystemClock.elapsedRealtime()
+                    if (role == Role.RECEIVE && now - toldAt >= REPORT_MS) {
+                        toldAt = now
+                        out.progress(sendIndex, update.bytesTransferred, update.totalBytes)
+                        client.sendPayload(endpointId, Payload.fromBytes(Got.encode(update.bytesTransferred)))
+                    }
+                }
                 PayloadTransferUpdate.Status.SUCCESS -> {
-                    out.progress(sendIndex, update.totalBytes, update.totalBytes)
                     // The sender moves on when the receiver says it has the file (Ack), not now.
                     if (role == Role.RECEIVE) {
+                        out.progress(sendIndex, update.totalBytes, update.totalBytes)
                         incomingDone = true
                         tryFinish()
                     }
                 }
                 PayloadTransferUpdate.Status.FAILURE,
-                PayloadTransferUpdate.Status.CANCELED -> out.retry("It was interrupted. Touch again.")
+                PayloadTransferUpdate.Status.CANCELED -> out.retry("It was interrupted. Try again.")
             }
         }
     }
 
     private fun message(from: String, b: ByteArray) {
         // Before the handshake check: a link picked off the ring has none on the sending side.
+        Got.decode(b)?.let {
+            if (role == Role.SEND && peerOk) files.getOrNull(sendIndex)?.let { f -> out.progress(sendIndex, it, f.meta.size) }
+            return
+        }
         Ack.decode(b)?.let {
             if (role == Role.SEND && peerOk && it == sendIndex) {
+                files.getOrNull(it)?.let { f -> out.progress(it, f.meta.size, f.meta.size) }
+                out.delivered(it)
                 sendIndex++
                 sendNext(from)
             }
             return
         }
         val h = hand ?: run {
-            if (role == Role.RECEIVE) out.retry("Lost the tap. Touch again.")
+            if (role == Role.RECEIVE) out.retry("Lost the tap. Try again.")
             return
         }
         val a = auth ?: EMPTY
@@ -546,7 +566,9 @@ class Courier(context: Context, private val out: Out) {
         const val TOUCH_WINDOW_MS = 20_000L
         private const val STOP_SETTLE_MS = 250L
         private const val RESCAN_MS = 4_000L
-        private const val STALL_MS = 9_000L
+        private const val STALL_MS = 12_000L
+        private const val ACCEPT_MS = 25_000L
+        private const val REPORT_MS = 200L
         private const val RETRY_MS = 800L
         private const val ATTEMPTS = 3
         private const val NO_PLAY_SERVICES = "Google Play services is missing or out of date."

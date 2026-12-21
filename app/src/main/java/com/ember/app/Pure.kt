@@ -107,6 +107,7 @@ object Wire {
     const val SLOT = 'B'
     const val META = 'M'
     const val ACK = 'K'
+    const val GOT = 'G'
     /** No tap behind this link: the sender picked this phone off its ring instead. */
     const val OPEN = 'O'
 
@@ -158,6 +159,15 @@ object Ack {
     fun decode(b: ByteArray): Int? =
         if (b.size < 2 || b[0] != Wire.ACK.code.toByte()) null
         else String(b, 1, b.size - 1, Charsets.UTF_8).toIntOrNull()
+}
+
+/** R -> S: bytes of the current file that have landed. Both pages draw this one number, so they agree. */
+object Got {
+    fun encode(bytes: Long): ByteArray = "${Wire.GOT}$bytes".toByteArray(Charsets.UTF_8)
+
+    fun decode(b: ByteArray): Long? =
+        if (b.size < 2 || b[0] != Wire.GOT.code.toByte()) null
+        else String(b, 1, b.size - 1, Charsets.UTF_8).toLongOrNull()
 }
 
 /** The file's name, size and type, sent once the proofs have passed. */

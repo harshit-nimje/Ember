@@ -51,9 +51,12 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // A transfer is the one time the screen must not go to sleep: the link lives and dies with this app.
+        // Waiting to be found, or moving bytes: a screen that sleeps here takes the phone out of the other's ring.
         lifecycleScope.launch {
-            vm.phase.map { it is Phase.Linking || it is Phase.Moving }.distinctUntilChanged().collect { busy ->
+            vm.phase.map {
+                it is Phase.Linking || it is Phase.Moving || it is Phase.Receive ||
+                    (it is Phase.Send && it.files.isNotEmpty())
+            }.distinctUntilChanged().collect { busy ->
                 if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }

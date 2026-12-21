@@ -193,6 +193,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     private fun cancelTransfer() {
+        arrived = 0
         timeout?.cancel()
         rearmJob?.cancel()
         courier.stop()
@@ -349,7 +350,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             // Which half failed: nothing on the radio at all, or a phone that was there but never answered.
             failedAttempt(
                 if (_peers.value.isEmpty()) "No phone in range. Check Bluetooth and Wi-Fi."
-                else "That phone never answered. Touch again."
+                else "That phone never answered. Try again."
             )
         }
     }
@@ -361,6 +362,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private fun failedAttempt(why: String) {
         timeout?.cancel()
         disarm()
+        // What already got there stays there: a retry sends only the rest.
+        files = files.drop(arrived)
+        arrived = 0
         val said = withTrail(why)          // before stop(), which clears the stages behind it
         courier.stop()
         sad(said)
@@ -426,10 +430,21 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         }
     }
 
+    override fun knock() {
+        val p = _phase.value
+        // An orb tap has no NFC touch behind it, so this is how the receiver learns it is linking.
+        if (mode == Mode.RECEIVE && (p is Phase.Receive || (p is Phase.Linking && !p.sending))) touchedAsReceiver()
+    }
+
+    private var arrived = 0                   // files of this batch the receiver already has
+
+    override fun delivered(index: Int) { arrived = index + 1 }
+
     override fun outbound(index: Int, count: Int, name: String) {
         watchForStall()
         tries = 0
         if (index == 0) {
+            arrived = 0
             meter.reset()
             startedAt = SystemClock.elapsedRealtime()
             total = files.sumOf { it.meta.size }
@@ -515,6 +530,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     override fun sent() {
+        arrived = 0
         val p = _phase.value as? Phase.Moving ?: return
         timeout?.cancel()
         val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
@@ -574,7 +590,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     private companion object {
-        const val LINK_TIMEOUT_MS = 35_000L
+        const val LINK_TIMEOUT_MS = 45_000L
         const val CLOSE_GRACE_MS = 4_000L
         const val STALL_MS = 60_000L
         const val NOTICE_MS = 500L
