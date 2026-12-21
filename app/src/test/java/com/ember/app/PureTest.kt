@@ -434,3 +434,11 @@ class VersionTest {
     }
 }
 
+
+class AckTest {
+    @Test fun anAckRoundTripsAndNothingElseReadsAsOne() {
+        assertEquals(12, Ack.decode(Ack.encode(12)))
+        assertNull(Ack.decode(Slot(0, 1, 5L).encode()))
+        assertNull(Ack.decode(byteArrayOf()))
+    }
+}

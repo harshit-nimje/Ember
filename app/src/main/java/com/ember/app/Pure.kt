@@ -106,6 +106,7 @@ object Wire {
     const val RECEIVER = 'R'
     const val SLOT = 'B'
     const val META = 'M'
+    const val ACK = 'K'
     /** No tap behind this link: the sender picked this phone off its ring instead. */
     const val OPEN = 'O'
 
@@ -145,6 +146,18 @@ class Slot(val index: Int, val count: Int, val bytes: Long) {
             return Slot(index, count, bytes.coerceAtLeast(0L))
         }
     }
+}
+
+/**
+ * R -> S: "file [index] is whole on this phone". The sender's own SUCCESS only means the bytes left it, so it
+ * waits for this before sending the next file, or calling the batch done and dropping the link.
+ */
+object Ack {
+    fun encode(index: Int): ByteArray = "${Wire.ACK}$index".toByteArray(Charsets.UTF_8)
+
+    fun decode(b: ByteArray): Int? =
+        if (b.size < 2 || b[0] != Wire.ACK.code.toByte()) null
+        else String(b, 1, b.size - 1, Charsets.UTF_8).toIntOrNull()
 }
 
 /** The file's name, size and type, sent once the proofs have passed. */

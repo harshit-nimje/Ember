@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -58,9 +59,14 @@ class TransferService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var mirror: Job? = null
+    private var awake: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
+        // A foreground service keeps the process, not the CPU: with the screen off the transfer would stall.
+        awake = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ember:transfer")
+            .apply { acquire(60 * 60 * 1000L) }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "transfers", NotificationManager.IMPORTANCE_LOW).apply {
@@ -91,6 +97,7 @@ class TransferService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        awake?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
 
@@ -120,11 +127,17 @@ class TransferService : Service() {
             .setContentIntent(open)
             .setProgress(100, n.percent.coerceIn(0, 100), n.indeterminate)
 
+        // Android 12+ otherwise holds a new service's notification back for up to ten seconds.
+        if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+
         // Android 16 and later: the same progress, dressed as a live update rather than a plain bar.
         if (Build.VERSION.SDK_INT >= 36) {
             b.setStyle(
                 Notification.ProgressStyle()
                     .setStyledByProgress(true)
+                    // The style keeps its own progress: without this its bar ignores the one set above.
+                    .setProgress(n.percent.coerceIn(0, 100))
+                    .setProgressIndeterminate(n.indeterminate)
                     .setProgressTrackerIcon(Icon.createWithResource(this, R.drawable.ic_notify))
             )
         }

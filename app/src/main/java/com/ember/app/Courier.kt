@@ -13,6 +13,8 @@ import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionOptions
+import com.google.android.gms.nearby.connection.ConnectionType
 import com.google.android.gms.nearby.connection.ConnectionResolution
 import com.google.android.gms.nearby.connection.ConnectionsStatusCodes
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
@@ -75,6 +77,8 @@ class Courier(context: Context, private val out: Out) {
     private val client = Nearby.getConnectionsClient(ctx)
     private val strategy = Strategy.P2P_POINT_TO_POINT
 
+    /** Let Nearby take over Wi-Fi for speed. BALANCED, the default, often stays on Bluetooth. */
+    private val fast = ConnectionOptions.Builder().setConnectionType(ConnectionType.DISRUPTIVE).build()
     private val main = Handler(Looper.getMainLooper())
 
     /** The last few stages this link reached. Only ever read to explain a failure. */
@@ -141,7 +145,8 @@ class Courier(context: Context, private val out: Out) {
             if (role != Role.RECEIVE) return@afterStop
             client.startAdvertising(
                 name, SERVICE_ID, lifecycle,
-                AdvertisingOptions.Builder().setStrategy(strategy).build(),
+                AdvertisingOptions.Builder().setStrategy(strategy)
+                    .setConnectionType(ConnectionType.DISRUPTIVE).build(),
             ).addOnFailureListener { e ->
                 // Forget the name, or the retry thinks we are already findable and never advertises again.
                 if (role == Role.RECEIVE) { advertisingId = null; radioFailed(e) }
@@ -273,7 +278,10 @@ class Courier(context: Context, private val out: Out) {
         discovering = false
         mark("asked $attempts")
         redoIn(STALL_MS)
-        client.requestConnection("ember", id, lifecycle).addOnFailureListener { e ->
+        // The last try asks for nothing special, so wanting speed can never be why a link does not come up.
+        val task = if (attempts < ATTEMPTS) client.requestConnection("ember", id, lifecycle, fast)
+        else client.requestConnection("ember", id, lifecycle)
+        task.addOnFailureListener { e ->
             if (role != Role.SEND || linked) return@addOnFailureListener
             when ((e as? ApiException)?.statusCode) {
                 CommonStatusCodes.API_NOT_CONNECTED,
@@ -399,10 +407,8 @@ class Courier(context: Context, private val out: Out) {
                     out.progress(sendIndex, update.bytesTransferred, update.totalBytes)
                 PayloadTransferUpdate.Status.SUCCESS -> {
                     out.progress(sendIndex, update.totalBytes, update.totalBytes)
-                    if (role == Role.SEND) {
-                        sendIndex++
-                        sendNext(endpointId)          // the next file starts only once this one is whole
-                    } else {
+                    // The sender moves on when the receiver says it has the file (Ack), not now.
+                    if (role == Role.RECEIVE) {
                         incomingDone = true
                         tryFinish()
                     }
@@ -414,6 +420,14 @@ class Courier(context: Context, private val out: Out) {
     }
 
     private fun message(from: String, b: ByteArray) {
+        // Before the handshake check: a link picked off the ring has none on the sending side.
+        Ack.decode(b)?.let {
+            if (role == Role.SEND && peerOk && it == sendIndex) {
+                sendIndex++
+                sendNext(from)
+            }
+            return
+        }
         val h = hand ?: run {
             if (role == Role.RECEIVE) out.retry("Lost the tap. Touch again.")
             return
@@ -484,7 +498,9 @@ class Courier(context: Context, private val out: Out) {
         filePayloadId = payload.id
         client.sendPayload(to, Payload.fromBytes(Slot(sendIndex, files.size, files.sumOf { it.meta.size }).encode()))
         client.sendPayload(to, Payload.fromBytes(f.meta.encode()))
-        client.sendPayload(to, payload)
+        client.sendPayload(to, payload).addOnFailureListener {
+            if (role == Role.SEND && !finished) out.retry("Couldn't send ${f.meta.name}.")
+        }
         out.outbound(sendIndex, files.size, f.meta.name)
     }
 
@@ -497,6 +513,7 @@ class Courier(context: Context, private val out: Out) {
         receivedCount++
         incoming = null; incomingDone = false; incomingId = 0L; meta = null
         if (receivedCount >= s.count) finished = true
+        peer?.let { client.sendPayload(it, Payload.fromBytes(Ack.encode(s.index))) }
         out.received(f, m, s.index, s.bytes)
     }
 

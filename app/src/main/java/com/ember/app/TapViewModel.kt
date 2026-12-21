@@ -100,6 +100,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private var startedAt = 0L
     private var doneBefore = 0L
     private var total = 0L
+    private var shownTitle = ""
+    private var shownAt = 0L
     private var tries = 0                     // consecutive recoverable failures
     private var timeout: Job? = null
     private var rearmJob: Job? = null
@@ -384,9 +386,15 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     /** Mirror the transfer into the notification that outlives the screen. */
     private fun live(m: Phase.Moving) {
+        // Android drops notification updates that come too fast, which left the bar behind the page.
+        val title = (if (m.sending) "sending " else "receiving ") + m.name
+        val now = SystemClock.elapsedRealtime()
+        if (title == shownTitle && now - shownAt < NOTICE_MS && m.done < m.total) return
+        shownTitle = title
+        shownAt = now
         Live.show(
             Notice(
-                title = (if (m.sending) "sending " else "receiving ") + m.name,
+                title = title,
                 text = Fmt.status(m.index, m.count, m.speed, Eta.seconds(m.done, m.total, m.speed)),
                 percent = Progress.percent(m.done, m.total),
                 indeterminate = m.total <= 0L,
@@ -409,8 +417,17 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     // ---- Courier.Out -------------------------------------------------------------------------------
 
-    override fun outbound(index: Int, count: Int, name: String) {
+    /** A transfer that stops moving, on either side, ends and keeps the queue instead of sitting at 0%. */
+    private fun watchForStall() {
         timeout?.cancel()
+        timeout = viewModelScope.launch {
+            delay(STALL_MS)
+            if (_phase.value is Phase.Moving) failedAttempt("Nothing moved for a minute.")
+        }
+    }
+
+    override fun outbound(index: Int, count: Int, name: String) {
+        watchForStall()
         tries = 0
         if (index == 0) {
             meter.reset()
@@ -427,7 +444,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     override fun meta(m: Meta, index: Int, count: Int, bytes: Long) {
-        timeout?.cancel()
+        watchForStall()
         tries = 0
         disarm()          // the link is proven and bytes are coming: now nobody else can touch this handshake
         if (index == 0) {
@@ -444,6 +461,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     override fun progress(index: Int, done: Long, total: Long) {
         val p = _phase.value as? Phase.Moving ?: return
+        watchForStall()
         // Cumulative across the batch: per-file counts restart at zero, which read as a negative speed.
         meter.sample(SystemClock.elapsedRealtime(), doneBefore + done)
         val next = p.copy(done = doneBefore + done, speed = meter.bytesPerSec)
@@ -453,6 +471,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     override fun received(file: Payload.File, m: Meta, index: Int, bytes: Long) {
         doneBefore += m.size
+        // Saving a big last file takes a while and moves no bytes: that is not a stall.
+        if (index + 1 >= ((_phase.value as? Phase.Moving)?.count ?: 0)) timeout?.cancel()
         // One at a time and in arrival order (the lock is fair). Saves used to race: a quick last file could
         // declare the batch done before the file ahead of it had finished saving, hiding a failed save, and a
         // slow earlier save could wind the page back to a file that was already over.
@@ -482,7 +502,12 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
                 mime = m.mime,
             )
             Live.end()
-            courier.stop()          // everything is on this phone; nothing more to listen for
+            // Not at once: the last Ack may still be on its way to the sender.
+            val done = _phase.value
+            viewModelScope.launch {
+                delay(CLOSE_GRACE_MS)
+                if (_phase.value === done) courier.stop()
+            }
         } else if (now.index <= index) {
             // Only ever move forward: the next file may already be on screen.
             _phase.value = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec)
@@ -491,6 +516,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     override fun sent() {
         val p = _phase.value as? Phase.Moving ?: return
+        timeout?.cancel()
         val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
         val mime = files.firstOrNull()?.meta?.mime ?: "application/octet-stream"
         val done = Phase.Done(
@@ -550,6 +576,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private companion object {
         const val LINK_TIMEOUT_MS = 35_000L
         const val CLOSE_GRACE_MS = 4_000L
+        const val STALL_MS = 60_000L
+        const val NOTICE_MS = 500L
         const val BASE_BACKOFF_MS = 1_400L
         const val MAX_BACKOFF_MS = 15_000L
         const val SAD_MS = 2_600L
