@@ -321,7 +321,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     private fun arm() {
-        val h = Armed.handshake ?: Handshake.fresh().also { Armed.handshake = it }
+        val h = Armed.handshake ?: Handshake
+            .withId(Settings.deviceId(getApplication()))
+            .also { Armed.handshake = it }
         courier.receive(h, colour, Settings.orb(getApplication<Application>()))
     }
 
@@ -646,7 +648,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         watchForStall()
         // Cumulative across the batch: per-file counts restart at zero, which read as a negative speed.
         if (at >= 0) meter.sample(at, doneBefore + done)
-        val next = p.copy(done = doneBefore + done, speed = meter.bytesPerSec)
+        // Two sources report this: the receiver's landed count and the sender's own pushed count. Take the
+        // higher so the bar only ever climbs, whichever arrived last.
+        val next = p.copy(done = maxOf(p.done, doneBefore + done), speed = meter.bytesPerSec)
         _phase.value = next
         live(next)
     }
@@ -664,8 +668,14 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val saves = Mutex()
 
     private suspend fun finishFile(file: Payload.File, m: Meta, index: Int) {
+        // Saving a large file moves no bytes, and it can take longer than the stall timer allows. It is not a
+        // stall: hold the clock while the copy runs.
+        timeout?.cancel()
         // The file is whole on this phone already; this copy puts it where the person can find it.
         val uri = withContext(Dispatchers.IO) { Files.save(getApplication<Application>(), file, m) }
+        // The file is here, so the sender may count it as delivered — whatever this page happens to be showing
+        // by now. Withholding the Ack because the page moved on is what left a sender at 0% until it gave up.
+        if (uri != null) courier.saved(index)
         // The orb may have been pulled across while this file was being saved: then this is no longer a
         // transfer, and the page must not be replaced by a result nobody asked for.
         val now = _phase.value as? Phase.Moving ?: return
@@ -675,7 +685,6 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             failedAttempt("Couldn't save ${m.name}.")
             return
         }
-        courier.saved(index)
         if (index + 1 >= count) {
             _phase.value = Phase.Done(
                 sending = false,
@@ -696,6 +705,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         } else if (now.index <= index) {
             // Only ever move forward: the next file may already be on screen.
             _phase.value = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec)
+            watchForStall()
         }
     }
 

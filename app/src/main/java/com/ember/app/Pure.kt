@@ -47,6 +47,16 @@ class Handshake(val id: ByteArray, val secret: ByteArray) {
         const val ID_LEN = 6
         const val SECRET_LEN = 32
 
+        /**
+         * The same public id with a new secret. The id is what another phone discovers and what the ring keys
+         * on, so a fresh one per arming makes one phone look like two. Only the secret, which never leaves the
+         * tap, has to be new.
+         */
+        fun withId(id: ByteArray, rng: SecureRandom = SecureRandom()) = Handshake(
+            id.copyOf(ID_LEN),
+            ByteArray(SECRET_LEN).also { rng.nextBytes(it) },
+        )
+
         fun fresh(rng: SecureRandom = SecureRandom()) = Handshake(
             ByteArray(ID_LEN).also { rng.nextBytes(it) },
             ByteArray(SECRET_LEN).also { rng.nextBytes(it) },

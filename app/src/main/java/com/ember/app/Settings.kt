@@ -109,6 +109,31 @@ object Settings {
         prefs?.edit()?.putBoolean("iphone", on)?.apply()
     }
 
+    /**
+     * This phone's public id, one per install. It is advertised over the air, so it was never a secret; what
+     * matters is that it does not change, or every re-arm would look like a new phone in someone's ring.
+     */
+    fun deviceId(ctx: Context): ByteArray {
+        val p = prefs ?: ctx.applicationContext.getSharedPreferences("ember", Context.MODE_PRIVATE)
+        val saved = p.getString("device", null)
+        if (saved != null && saved.length == 12) {
+            return ByteArray(6) { saved.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        }
+        val fresh = ByteArray(6).also { java.security.SecureRandom().nextBytes(it) }
+        p.edit().putString("device", fresh.hex()).apply()
+        return fresh
+    }
+
+    /** 0 off, 1 on, 2 automatic (follow the phone). The two old switches are one choice now. */
+    fun saver(): Int = if (follow) 2 else if (saving) 1 else 0
+
+    fun updateSaver(v: Int) {
+        val m = ((v % 3) + 3) % 3
+        follow = m == 2
+        saving = m == 1
+        prefs?.edit()?.putBoolean("follow", follow)?.putBoolean("saving", saving)?.apply()
+    }
+
     /** Is the app holding back on data right now? Either it was asked to, or the phone is. */
     fun savingNow(): Boolean = saving || (follow && phoneSaving)
 

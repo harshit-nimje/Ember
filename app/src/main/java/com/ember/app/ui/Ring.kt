@@ -174,9 +174,9 @@ internal fun Ring(
                     // The thread back to the orb, and the ring that says "this one has been caught".
                     val t = ((link.value - i * .07f) / .55f).coerceIn(0f, 1f)
                     val from = Offset(size.width * .5f, size.height * .5f + orbY)
-                    drawLine(
-                        Color(d.colour).copy(alpha = .10f + .18f * (1f - t)),
-                        from, c, strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round,
+                    cord(
+                        from, c, Color(d.colour).copy(alpha = .10f + .18f * (1f - t)),
+                        breath + i * .1f, 3.dp.toPx(), 1.dp.toPx(),
                     )
                     if (t > 0f && t < 1f) {
                         drawCircle(
@@ -194,11 +194,11 @@ internal fun Ring(
                 fan.caught.forEachIndexed { i, d ->
                     val to = dotCentre(dots.indexOf(d), n, size.width, size.height, orbitPx, 0f, orbY)
                     val c = Color(d.colour)
-                    wave(fan.fromAt, to, c.copy(alpha = .10f), phase, 7.dp.toPx(), 5.dp.toPx())
-                    wave(fan.fromAt, to, c.copy(alpha = .55f), phase + i * .1f, 7.dp.toPx(), 1.6f.dp.toPx())
+                    cord(fan.fromAt, to, c.copy(alpha = .10f), phase, 8.dp.toPx(), 5.dp.toPx())
+                    cord(fan.fromAt, to, c.copy(alpha = .55f), phase + i * .1f, 8.dp.toPx(), 1.6f.dp.toPx())
                 }
-                wave(fan.fromAt, fan.at, Color(0xFF8E9CFF).copy(alpha = .10f), phase, 6.dp.toPx(), 5.dp.toPx())
-                wave(fan.fromAt, fan.at, Color(0xFF8E9CFF).copy(alpha = .7f), phase, 6.dp.toPx(), 1.6f.dp.toPx())
+                cord(fan.fromAt, fan.at, Color(0xFF8E9CFF).copy(alpha = .10f), phase, 7.dp.toPx(), 5.dp.toPx())
+                cord(fan.fromAt, fan.at, Color(0xFF8E9CFF).copy(alpha = .7f), phase, 7.dp.toPx(), 1.6f.dp.toPx())
             }
         }
 
@@ -238,21 +238,41 @@ private fun dotCentre(i: Int, n: Int, w: Float, h: Float, orbit: Float, wobble: 
     )
 }
 
-/** A line that flows rather than points: a sine wave along the way, drifting with [phase]. */
-private fun DrawScope.wave(from: Offset, to: Offset, c: Color, phase: Float, amp: Float, width: Float) {
+/**
+ * A thread, not a line: two strands wound around each other, trading sides along the way, so the connection
+ * reads as something knitted rather than drawn. The twist is tapered to nothing at both ends, which is what
+ * makes it look tied off at the orb and at the finger instead of cut.
+ *
+ * [phase] walks the twist along the thread as the finger moves, so it flows while it is being drawn.
+ */
+private fun DrawScope.cord(from: Offset, to: Offset, c: Color, phase: Float, amp: Float, width: Float) {
     val d = to - from
     val len = d.getDistance().coerceAtLeast(1f)
     val nx = -d.y / len
     val ny = d.x / len
-    val path = Path()
-    val steps = 28
-    for (i in 0..steps) {
-        val t = i / steps.toFloat()
-        val swing = (sin(t * PI * 3f + phase * 2f * PI) * amp * (1f - t * .35f)).toFloat()
-        val p = Offset(from.x + d.x * t + nx * swing, from.y + d.y * t + ny * swing)
-        if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+    val steps = 48
+    val turns = 4.5f
+
+    for (strand in 0..1) {
+        val path = Path()
+        for (i in 0..steps) {
+            val t = i / steps.toFloat()
+            // Tied at both ends, free in the middle.
+            val tie = sin(t * PI).toFloat()
+            // The two strands are half a turn apart, so they cross where the sine is zero: that is the braid.
+            val twist = sin(t * PI * turns + phase * 2f * PI + strand * PI).toFloat()
+            // A slow drift across the whole length, so the thread hangs rather than being pinned.
+            val hang = sin(t * PI * 1.2f + phase * PI).toFloat() * .4f
+            val off = (twist + hang) * amp * tie
+            val p = Offset(from.x + d.x * t + nx * off, from.y + d.y * t + ny * off)
+            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        }
+        drawPath(
+            path,
+            c.copy(alpha = c.alpha * if (strand == 0) 1f else .62f),
+            style = Stroke(width * if (strand == 0) 1f else .72f, cap = StrokeCap.Round),
+        )
     }
-    drawPath(path, c, style = Stroke(width, cap = StrokeCap.Round))
 }
 
 /**

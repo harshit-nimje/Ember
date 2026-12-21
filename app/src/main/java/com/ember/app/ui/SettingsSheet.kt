@@ -86,6 +86,9 @@ import com.ember.app.TapViewModel
 
 private val THEMES = arrayOf("system", "light", "dark")
 
+/** One switch, three answers: off, on, or let the phone decide. */
+private val SAVERS = arrayOf("off", "on", "automatic (android)")
+
 private fun onOff(b: Boolean) = if (b) "on" else "off"
 
 /** The iPhone handoff needs a build with an upload target and a phone that can be an NFC tag. */
@@ -177,30 +180,21 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
                 Section("data")
                 Item(
                     "data saver",
-                    onOff(Settings.savingNow()),
-                    note = when {
-                        Settings.saving -> "the iPhone handoff and the update check wait for Wi-Fi"
-                        Settings.follow && Settings.phoneSaving -> "on from your phone's own data saver"
+                    SAVERS[Settings.saver()],
+                    note = when (Settings.saver()) {
+                        2 -> if (Settings.phoneSaving) "your phone's data saver is on"
+                        else "follows Android's own data saver"
+                        1 -> "the iPhone handoff and the update check wait for Wi-Fi"
                         else -> "files never use mobile data either way"
                     },
+                    onStep = { Settings.updateSaver(Settings.saver() + it) },
                 ) {
-                    Settings.updateSaving(!Settings.saving)
-                    Feel.select(view, Settings.saving)
+                    Settings.updateSaver(Settings.saver() + 1)
+                    Feel.select(view, Settings.saver() != 0)
                 }
             }
 
             Group(3, open) {
-                Item(
-                    "follow phone",
-                    onOff(Settings.follow),
-                    note = if (Settings.phoneSaving) "your phone's data saver is on" else "mirror Android's data saver",
-                ) {
-                    Settings.updateFollow(!Settings.follow)
-                    Feel.select(view, Settings.follow)
-                }
-            }
-
-            Group(4, open) {
                 Section("iphone")
                 Item(
                     "handoff",
@@ -213,7 +207,7 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
                 }
             }
 
-            Group(5, open) {
+            Group(4, open) {
                 Spacer(Modifier.height(40.dp))
                 Text(
                     "close",

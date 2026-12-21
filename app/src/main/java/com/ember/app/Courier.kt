@@ -468,12 +468,19 @@ class Courier(context: Context, private val out: Out) {
             if (mine == 0L || update.payloadId != mine) return
             when (update.status) {
                 PayloadTransferUpdate.Status.IN_PROGRESS -> {
-                    // Only the receiver knows what has really landed. It draws that and tells the sender.
+                    // Only the receiver knows what has really landed, so it draws that and tells the sender.
                     val now = SystemClock.elapsedRealtime()
-                    if (role == Role.RECEIVE && now - toldAt >= REPORT_MS) {
-                        toldAt = now
-                        out.progress(sendIndex, update.bytesTransferred, update.totalBytes, now)
-                        client.sendPayload(endpointId, Payload.fromBytes(Got.encode(update.bytesTransferred, now)))
+                    if (role == Role.RECEIVE) {
+                        if (now - toldAt >= REPORT_MS) {
+                            toldAt = now
+                            out.progress(sendIndex, update.bytesTransferred, update.totalBytes, now)
+                            client.sendPayload(endpointId, Payload.fromBytes(Got.encode(update.bytesTransferred, now)))
+                        }
+                    } else {
+                        // The sender's own count is what has left this phone, not what has landed. It is still
+                        // better than a bar that never moves, and it keeps the stall timer honest while the
+                        // receiver is quiet. No timestamp: speed is measured on the receiver's clock alone.
+                        out.progress(sendIndex, update.bytesTransferred, update.totalBytes, -1L)
                     }
                 }
                 PayloadTransferUpdate.Status.SUCCESS -> {
