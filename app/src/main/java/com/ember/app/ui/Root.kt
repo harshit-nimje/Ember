@@ -352,7 +352,9 @@ fun Root(vm: TapViewModel) {
             .drawBehind {
                 val tint = lerp(Color(vm.colour), p.ember, heat)
                 val glow = if (sad != null) lerp(tint, Color(0xFF7C7C86), .65f) else tint
-                val at = Offset(size.width * .5f, size.height * .5f + drawnY)
+                // The orb is pushed aside by the page coming in from the left: it travels right by the same
+                // fraction of the width the sheet has travelled, and fades as the sheet covers it.
+                val at = Offset(size.width * .5f + sheet * size.width * .42f, size.height * .5f + drawnY)
 
                 drawRect(lerp(p.paper, p.warm, heat * .85f))
                 drawRect(
@@ -381,7 +383,7 @@ fun Root(vm: TapViewModel) {
                 } else {
                     val r = size.width * .16f * orbScale * (1f + .05f * b)
                     if (orbAlpha > 0.01f && r > 1f) {
-                        orb(glow, at, r, orbAlpha, b)
+                        orb(glow, at, r, orbAlpha * (1f - sheet), b)
                     }
                 }
 
@@ -428,7 +430,7 @@ fun Root(vm: TapViewModel) {
         Box(
             Modifier
                 .align(Alignment.Center)
-                .offset { IntOffset(0, drawnY.roundToInt()) }
+                .offset { IntOffset((sheet * pageW * .42f).roundToInt(), drawnY.roundToInt()) }
                 .size(220.dp)
                 .pointerInput(phase::class) {
                     detectTapGestures(
@@ -469,15 +471,23 @@ fun Root(vm: TapViewModel) {
         // queue itself.
         val send = phase as? Phase.Send
         if ((send != null && peers.isNotEmpty()) || (queue.isNotEmpty() && busy)) {
-            Ring(
-                peers = if (send != null) peers else emptyList(),
-                queue = queue,
-                moving = busy,
-                orbY = drawnY,
-                breath = breath.value,
-                onTap = { vm.link(it) },
-                onFan = { vm.linkAll(it) },
-            )
+            // The ring travels with the orb, so pulling the sheet in takes the whole room with it.
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    translationX = sheet * pageW * .42f
+                    alpha = 1f - sheet
+                }
+            ) {
+                Ring(
+                    peers = if (send != null) peers else emptyList(),
+                    queue = queue,
+                    moving = busy,
+                    orbY = drawnY,
+                    breath = breath.value,
+                    onTap = { vm.link(it) },
+                    onFan = { vm.linkAll(it) },
+                )
+            }
         }
 
         AnimatedContent(

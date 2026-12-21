@@ -3,12 +3,21 @@ package com.ember.app.ui
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,6 +60,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -60,15 +71,17 @@ import com.ember.app.Settings
 import com.ember.app.TapViewModel
 
 /*
- * The page behind the orb: pulled in by swiping right on it, pushed back out by swiping left, or by "close".
+ * The page behind the orb: pulled in from the left by swiping right on the orb, pushed back out by swiping left,
+ * by the handle, or by "close".
  *
- * It is Still's settings sheet, in Still's language — words, no boxes, a faint italic value on the right, tap to
- * change or slide a finger across a row and feel it click. The one thing added is the stagger: each row arrives
- * a little after the one above it, so opening the sheet reads as the page assembling itself rather than as a
- * panel appearing.
+ * Two things decide how this page feels, and both are load-bearing rather than decoration:
  *
- * [open] is the swipe's own progress, 0 to 1. The sheet and its stagger are both functions of it, so the page
- * follows the finger exactly and settles only when the finger does.
+ * 1. Every text here states its line height. Fraunces is a variable font, and left to its own metrics a 22sp
+ *    line reserves less height than its glyphs actually use — so the big words spilled over the small ones and
+ *    the page read as a pile rather than a list. The type sizes below are the page's whole rhythm; nothing here
+ *    may grow a line without growing the line box with it.
+ * 2. [open] is the swipe itself, 0 to 1, written by the finger. The sheet's position, its paper's opacity and
+ *    every row's stagger are functions of it, so the page follows the finger and settles only when it stops.
  */
 
 private val THEMES = arrayOf("system", "light", "dark")
@@ -79,6 +92,16 @@ private fun onOff(b: Boolean) = if (b) "on" else "off"
 private fun iphoneHere(ctx: Context): Boolean =
     BuildConfig.LINK_BASE.isNotEmpty() &&
         ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION)
+
+// The page's type. Size and line box, always together.
+private val LabelSize = 22.sp
+private val LabelLine = 30.sp
+private val ValueSize = 20.sp
+private val ValueLine = 27.sp
+private val NoteSize = 14.sp
+private val NoteLine = 20.sp
+private val SectSize = 13.sp
+private val SectLine = 18.sp
 
 @Composable
 internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
@@ -94,20 +117,22 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
     Box(
         Modifier
             .fillMaxSize()
-            .graphicsLayer { translationX = (1f - open) * size.width }
-            .background(p.paper.copy(alpha = .99f))
+            // Off to the left and slid in, so the gesture and the page agree about which way it came from.
+            .graphicsLayer { translationX = (open - 1f) * size.width }
+            // Nearly clear while it is being dragged, so the orb can be seen sliding out from under it; solid
+            // once it has arrived. Still's sheet shows the page behind it the same way.
+            .background(p.paper.copy(alpha = (.70f + .30f * open).coerceAtMost(.995f)))
             .drawBehind {
                 drawRect(
                     Brush.radialGradient(
-                        listOf(p.accent.copy(alpha = .06f), Color.Transparent),
-                        center = Offset(size.width * .5f, size.height * .12f),
+                        listOf(p.accent.copy(alpha = .05f), Color.Transparent),
+                        center = Offset(size.width * .5f, size.height * .10f),
                         radius = size.width,
                     )
                 )
             }
             // Swallow every touch so the page underneath never hears them, and let a left swipe push the sheet
-            // back out. One gesture does both: it consumes what it sees, and it watches how far the finger has
-            // travelled. Rows are children, so they have already had their tap by the time this runs.
+            // back out. Rows are children, so they have already had their tap by the time this runs.
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -133,48 +158,23 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 28.dp)
         ) {
-            // A handle: tap it, or drag it left, to go back to the orb.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .pointerInput(Unit) {
-                        var acc = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { acc = 0f },
-                            onHorizontalDrag = { _, dx ->
-                                acc += dx
-                                if (acc < -60.dp.toPx()) { acc = Float.NEGATIVE_INFINITY; onClose() }
-                            },
-                        )
-                    }
-                    .clickable(remember { MutableInteractionSource() }, null) { onClose() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Spacer(
-                    Modifier.width(36.dp).height(3.dp)
-                        .drawBehind { drawRect(p.ink.copy(alpha = .18f), size = Size(size.width, size.height)) }
-                )
-            }
+            Handle(onClose)
 
-            Spacer(Modifier.height(18.dp))
-
-            // The orb's own name, first: it is what the rest of the room sees.
-            Stagger(0, open) {
-                SectionLabel("this orb", top = 26)
+            Group(0, open) {
+                Section("this orb")
                 NameRow(onSave = { Settings.updateName(it); vm.nameChanged(); Feel.begin(view) })
             }
 
-            Stagger(1, open) {
-                SectionLabel("look", top = 30)
+            Group(1, open) {
+                Section("look")
                 Item("theme", THEMES[Settings.theme], onStep = { Settings.updateTheme(Settings.theme + it) }) {
                     Settings.updateTheme(Settings.theme + 1)
                     Feel.dial(view)
                 }
             }
 
-            Stagger(2, open) {
-                SectionLabel("data", top = 30)
+            Group(2, open) {
+                Section("data")
                 Item(
                     "data saver",
                     onOff(Settings.savingNow()),
@@ -189,7 +189,7 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
                 }
             }
 
-            Stagger(3, open) {
+            Group(3, open) {
                 Item(
                     "follow phone",
                     onOff(Settings.follow),
@@ -200,8 +200,8 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
                 }
             }
 
-            Stagger(4, open) {
-                SectionLabel("iphone", top = 30)
+            Group(4, open) {
+                Section("iphone")
                 Item(
                     "handoff",
                     if (!iphoneOk) "not on this phone" else onOff(Settings.iphone),
@@ -213,42 +213,174 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
                 }
             }
 
-            Stagger(5, open) {
-                Spacer(Modifier.height(36.dp))
+            Group(5, open) {
+                Spacer(Modifier.height(40.dp))
                 Text(
                     "close",
                     color = p.accent,
-                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 22.sp,
+                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
+                    fontSize = 22.sp, lineHeight = 30.sp,
                     modifier = Modifier
                         .clickable(remember { MutableInteractionSource() }, null) { onClose() }
-                        .padding(vertical = 10.dp),
+                        .padding(vertical = 8.dp),
                 )
+                Spacer(Modifier.height(18.dp))
                 Text(
                     "ember " + BuildConfig.VERSION_NAME,
                     color = p.ink.copy(alpha = .2f),
-                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 6.dp),
+                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
+                    fontSize = 12.sp, lineHeight = 17.sp,
                 )
-                Spacer(Modifier.height(48.dp))
+                Spacer(Modifier.height(56.dp))
             }
         }
     }
 }
 
 /**
- * A row arrives a little after the one above it, and a little further to the left, so the page assembles itself
- * as the finger pulls it in. Both are functions of [open], which is the swipe itself.
+ * A row arrives a little after the one above it, a little lower and a little further left, so the page assembles
+ * itself as the finger pulls it in rather than appearing as a block. All of it is a function of [open].
  */
 @Composable
-private fun Stagger(i: Int, open: Float, content: @Composable () -> Unit) {
-    val t = ((open - i * .05f) / .45f).coerceIn(0f, 1f)
+private fun Group(i: Int, open: Float, content: @Composable () -> Unit) {
+    val t = ((open - i * .055f) / .5f).coerceIn(0f, 1f)
     Box(
         Modifier.graphicsLayer {
             alpha = t
-            translationY = (1f - t) * 16.dp.toPx()
-            translationX = (1f - t) * -14.dp.toPx()
+            translationY = (1f - t) * 22.dp.toPx()
+            translationX = (1f - t) * -18.dp.toPx()
         }
-    ) { content() }
+    ) { Column { content() } }
+}
+
+/** Tap it, or drag it left, to go back to the orb. */
+@Composable
+private fun Handle(onClose: () -> Unit) {
+    val p = LocalPalette.current
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .pointerInput(Unit) {
+                var acc = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { acc = 0f },
+                    onHorizontalDrag = { _, dx ->
+                        acc += dx
+                        if (acc < -60.dp.toPx()) { acc = Float.NEGATIVE_INFINITY; onClose() }
+                    },
+                )
+            }
+            .clickable(remember { MutableInteractionSource() }, null) { onClose() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Spacer(
+            Modifier.width(36.dp).height(3.dp)
+                .drawBehind { drawRect(p.ink.copy(alpha = .18f), size = Size(size.width, size.height)) }
+        )
+    }
+}
+
+/** The heading over a group: a faint italic word, the same one Still uses. */
+@Composable
+private fun Section(name: String) {
+    val p = LocalPalette.current
+    Text(
+        name,
+        color = p.ink.copy(alpha = .3f),
+        fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
+        fontSize = SectSize, lineHeight = SectLine,
+        modifier = Modifier.padding(top = 30.dp, bottom = 6.dp),
+    )
+}
+
+/**
+ * One line: label left, value right. Tap acts. If [onStep] is given, sliding a finger across the row turns it
+ * like a dial: right is more, and each detent clicks.
+ *
+ * The value is the only thing that moves when a row changes: it rises out and the new one settles in, so a tap
+ * reads as a change of state rather than as text being replaced.
+ */
+@Composable
+private fun Item(
+    label: String,
+    value: String,
+    dim: Boolean = false,
+    note: String? = null,
+    onStep: ((Int) -> Unit)? = null,
+    onTap: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val view = LocalView.current
+    val curStep by rememberUpdatedState(onStep)
+    val press = remember { MutableInteractionSource() }
+    val down by press.collectIsPressedAsState()
+    val squash by animateFloatAsState(if (down && !dim) .988f else 1f, tween(110), label = "squash")
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = if (dim) .28f else 1f
+                scaleX = squash
+                scaleY = squash
+            }
+            .clickable(press, null, enabled = !dim) { onTap() }
+            .then(
+                if (onStep == null || dim) Modifier else Modifier.pointerInput(Unit) {
+                    var acc = 0f
+                    val stepPx = 26.dp.toPx()
+                    detectHorizontalDragGestures(onDragStart = { acc = 0f }) { change, dx ->
+                        change.consume()
+                        acc += dx
+                        val n = (acc / stepPx).toInt()
+                        if (n != 0) {
+                            acc -= n * stepPx
+                            repeat(kotlin.math.abs(n)) { curStep?.invoke(if (n > 0) 1 else -1) }
+                            Feel.dial(view)
+                        }
+                    }
+                }
+            )
+            .padding(vertical = 14.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Text(
+                label,
+                color = p.ink.copy(alpha = .85f),
+                fontFamily = Type.serif(330), fontWeight = FontWeight(330),
+                fontSize = LabelSize, lineHeight = LabelLine, letterSpacing = (-0.005).em,
+                modifier = Modifier.weight(1f),
+            )
+            AnimatedContent(
+                targetState = value,
+                transitionSpec = {
+                    (slideInVertically(tween(220)) { it / 2 } + fadeIn(tween(220))) togetherWith
+                        (slideOutVertically(tween(160)) { -it / 2 } + fadeOut(tween(160)))
+                },
+                label = "value",
+            ) { v ->
+                Text(
+                    v,
+                    color = p.accent,
+                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
+                    fontSize = ValueSize, lineHeight = ValueLine,
+                    textAlign = TextAlign.End,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
+        }
+        if (note != null) {
+            Text(
+                note,
+                color = p.ink.copy(alpha = .32f),
+                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
+                fontSize = NoteSize, lineHeight = NoteLine,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+    }
 }
 
 /**
@@ -279,14 +411,14 @@ private fun NameRow(onSave: (String) -> Unit) {
                 draft = Settings.name.ifEmpty { Settings.default(ctx) }
                 editing = true
             }
-            .padding(vertical = 13.dp),
+            .padding(vertical = 14.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Text(
                 "name",
                 color = p.ink.copy(alpha = .85f),
                 fontFamily = Type.serif(330), fontWeight = FontWeight(330),
-                fontSize = 22.sp, letterSpacing = (-0.005).em,
+                fontSize = LabelSize, lineHeight = LabelLine, letterSpacing = (-0.005).em,
                 modifier = Modifier.weight(1f),
             )
             if (editing) {
@@ -296,7 +428,8 @@ private fun NameRow(onSave: (String) -> Unit) {
                     singleLine = true,
                     textStyle = TextStyle(
                         color = p.accent,
-                        fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 20.sp,
+                        fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
+                        fontSize = ValueSize, lineHeight = ValueLine,
                     ),
                     cursorBrush = SolidColor(p.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -307,97 +440,20 @@ private fun NameRow(onSave: (String) -> Unit) {
                 Text(
                     Settings.orb(ctx),
                     color = p.accent,
-                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 20.sp,
-                    maxLines = 1,
+                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
+                    fontSize = ValueSize, lineHeight = ValueLine,
+                    textAlign = TextAlign.End,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         Text(
             if (editing) "tap done on the keyboard" else "the name other phones see in their ring",
             color = p.ink.copy(alpha = .32f),
-            fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 14.sp,
-            maxLines = 1,
-            modifier = Modifier.padding(top = 2.dp),
+            fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
+            fontSize = NoteSize, lineHeight = NoteLine,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 3.dp),
         )
-    }
-}
-
-/** The heading over a group of rows: a faint italic word, the same one Still uses. */
-@Composable
-private fun SectionLabel(name: String, top: Int = 36) {
-    val p = LocalPalette.current
-    Text(
-        name,
-        color = p.ink.copy(alpha = .3f),
-        fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 14.sp,
-        modifier = Modifier.padding(top = top.dp, bottom = 4.dp),
-    )
-}
-
-/**
- * One line: label left, value right. Tap acts. If [onStep] is given, sliding a finger across the row turns it
- * like a dial: right is more, and each detent clicks.
- */
-@Composable
-private fun Item(
-    label: String,
-    value: String,
-    dim: Boolean = false,
-    note: String? = null,
-    onStep: ((Int) -> Unit)? = null,
-    onTap: () -> Unit,
-) {
-    val p = LocalPalette.current
-    val view = LocalView.current
-    val curStep by rememberUpdatedState(onStep)
-    val a = if (dim) 0.28f else 1f
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .graphicsLayer { alpha = a }
-            .clickable(remember { MutableInteractionSource() }, null, enabled = !dim) { onTap() }
-            .then(
-                if (onStep == null || dim) Modifier else Modifier.pointerInput(Unit) {
-                    var acc = 0f
-                    val stepPx = 26.dp.toPx()
-                    detectHorizontalDragGestures(onDragStart = { acc = 0f }) { change, dx ->
-                        change.consume()
-                        acc += dx
-                        val n = (acc / stepPx).toInt()
-                        if (n != 0) {
-                            acc -= n * stepPx
-                            repeat(kotlin.math.abs(n)) { curStep?.invoke(if (n > 0) 1 else -1) }
-                            Feel.dial(view)
-                        }
-                    }
-                }
-            )
-            .padding(vertical = 13.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Text(
-                label,
-                color = p.ink.copy(alpha = .85f),
-                fontFamily = Type.serif(330), fontWeight = FontWeight(330),
-                fontSize = 22.sp, letterSpacing = (-0.005).em,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                value,
-                color = p.accent,
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 20.sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-            )
-        }
-        if (note != null) {
-            Text(
-                note,
-                color = p.ink.copy(alpha = .32f),
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 14.sp,
-                maxLines = 1,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
     }
 }
