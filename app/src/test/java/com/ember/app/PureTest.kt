@@ -440,6 +440,7 @@ class AckTest {
         assertEquals(12, Ack.decode(Ack.encode(12)))
         assertEquals(5_000_000_000L, Got.decode(Got.encode(5_000_000_000L)))
         assertNull(Ack.decode(Got.encode(3L)))
+        assertEquals(77L, Got.at(Got.encode(3L, 77L)))
         assertNull(Ack.decode(Slot(0, 1, 5L).encode()))
         assertNull(Ack.decode(byteArrayOf()))
     }

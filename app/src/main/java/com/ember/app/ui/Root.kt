@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -58,6 +59,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -198,9 +201,10 @@ fun Root(vm: TapViewModel) {
     val sink by animateFloatAsState(if (sad != null) sinkPx else 0f, tween(700, easing = Soft), label = "sink")
     val drawnY = orbY + sink
 
-    // The orb can be moved at any time except before the app is allowed to do anything, including mid-transfer:
-    // pulling it down is how a transfer is cancelled.
-    val movable = phase !is Phase.NeedAccess
+    // While linking or moving, touches and Back do nothing: only the cross cancels.
+    val busy = phase is Phase.Linking || phase is Phase.Moving
+    val movable = phase !is Phase.NeedAccess && !busy
+    BackHandler(enabled = busy) {}
 
     // ---- the stage: heat, the orb, the bloom ----------------------------------------------------------
 
@@ -359,7 +363,7 @@ fun Root(vm: TapViewModel) {
                 }
             }
             .pointerInput(movable, stopPx) {
-                if (!movable) return@pointerInput
+                if (!movable) { dragging = false; return@pointerInput }
                 detectVerticalDragGestures(
                     onDragStart = { dragging = true },
                     onVerticalDrag = { _, dy ->
@@ -459,6 +463,16 @@ fun Root(vm: TapViewModel) {
                     onLeave = { Feel.press(view); vm.leave() },
                 )
             }
+        }
+
+        if (busy) {
+            Text(
+                "✕", color = p.ink.copy(alpha = .6f), fontSize = 26.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 96.dp)
+                    .semantics { contentDescription = "cancel transfer" }
+                    .pointerInput(Unit) { detectTapGestures { Feel.press(view); vm.cancel() } }
+                    .padding(20.dp),
+            )
         }
 
         // The build and what it can see, in the corner. Small enough to ignore, exact enough to end an argument
@@ -737,7 +751,7 @@ private fun DonePage(d: Phase.Done, onOpen: () -> Unit, onAgain: () -> Unit) {
                     Action("open", onClick = onOpen)
                     Spacer(Modifier.width(28.dp))
                 }
-                Action("again", onClick = onAgain)
+                Action(if (d.sending) "send to another" else "again", onClick = onAgain)
             }
         }
         Spacer(Modifier.height(48.dp))

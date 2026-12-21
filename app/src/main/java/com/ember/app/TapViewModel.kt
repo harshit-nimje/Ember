@@ -94,6 +94,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     private var mode = Mode.NEUTRAL
     private var files: List<Outgoing> = emptyList()
+    private var already: List<Outgoing> = emptyList()   // delivered before a retry; restored once the batch is sent
     private var access = false
     private var resumed = false
     private var pending: List<Uri> = emptyList()
@@ -176,7 +177,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         if (busy()) cancelTransfer()
         // Leaving send mode is a cancel, and a cancel leaves nothing behind: the next send starts clean.
         val cancelledSend = mode == Mode.SEND && m != Mode.SEND
-        if (cancelledSend) files = emptyList()
+        if (cancelledSend) { files = emptyList(); already = emptyList() }
         if (mode == m && !cancelledSend) {
             // Already here: nothing to re-arm, but a drag is deliberate, so it also dismisses a result page.
             if (_phase.value is Phase.Done || _phase.value is Phase.Lost) _phase.value = resting()
@@ -241,9 +242,12 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         val app = getApplication<Application>()
         val wanted = uris.distinct().filter { u -> files.none { it.uri == u } }
         if (wanted.isEmpty()) { say("Already on the list."); return }
-        val fresh = wanted.mapNotNull { Files.describe(app, it) }
-        if (fresh.isEmpty()) { say("Can't read that one."); return }
-        queue(fresh)
+        viewModelScope.launch {
+            val fresh = withContext(Dispatchers.IO) { wanted.mapNotNull { Files.describe(app, it) } }
+            if (busy()) return@launch
+            if (fresh.isEmpty()) say("Can't read that one.")
+            else queue(fresh.filter { f -> files.none { it.uri == f.uri } })
+        }
     }
 
     /** Shared text or a link. It travels as a small text file, so the other phone gets something it can keep. */
@@ -336,16 +340,36 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         timeout?.cancel()
         courier.stop()
         files = emptyList()
+        already = emptyList()
         mode = Mode.NEUTRAL
         tries = 0
         _phase.value = Phase.Neutral
         syncRadio()
     }
 
-    private fun startTimeout() {
+    /** The cross: the only way to stop a link or a transfer by hand. */
+    fun cancel() {
+        if (!busy()) return
+        timeout?.cancel()
+        courier.cancel { disarm(); arrived = 0; Live.end(); leave() }
+    }
+
+    override fun cancelled() {
+        cancelTransfer()      // a sender keeps its queue
+        say("The other phone cancelled.")
+        syncRadio()
+    }
+
+    override fun dropped() {
+        val p = _phase.value
+        // The sender retries within seconds; if it has cancelled, do not sit on "linking".
+        if (p is Phase.Linking && !p.sending) startTimeout(DROPPED_MS)
+    }
+
+    private fun startTimeout(ms: Long = LINK_TIMEOUT_MS) {
         timeout?.cancel()
         timeout = viewModelScope.launch {
-            delay(LINK_TIMEOUT_MS)
+            delay(ms)
             if (_phase.value !is Phase.Linking) return@launch
             // Which half failed: nothing on the radio at all, or a phone that was there but never answered.
             failedAttempt(
@@ -363,6 +387,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         timeout?.cancel()
         disarm()
         // What already got there stays there: a retry sends only the rest.
+        already = already + files.take(arrived)
         files = files.drop(arrived)
         arrived = 0
         val said = withTrail(why)          // before stop(), which clears the stages behind it
@@ -474,11 +499,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         live(moving)
     }
 
-    override fun progress(index: Int, done: Long, total: Long) {
+    override fun progress(index: Int, done: Long, total: Long, at: Long) {
         val p = _phase.value as? Phase.Moving ?: return
         watchForStall()
         // Cumulative across the batch: per-file counts restart at zero, which read as a negative speed.
-        meter.sample(SystemClock.elapsedRealtime(), doneBefore + done)
+        if (at >= 0) meter.sample(at, doneBefore + done)
         val next = p.copy(done = doneBefore + done, speed = meter.bytesPerSec)
         _phase.value = next
         live(next)
@@ -506,7 +531,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
         if (uri == null) {
             failedAttempt("Couldn't save ${m.name}.")
-        } else if (index + 1 >= count) {
+            return
+        }
+        courier.saved(index)
+        if (index + 1 >= count) {
             _phase.value = Phase.Done(
                 sending = false,
                 count = count,
@@ -531,6 +559,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     override fun sent() {
         arrived = 0
+        files = (already + files).distinctBy { it.uri }
+        already = emptyList()
         val p = _phase.value as? Phase.Moving ?: return
         timeout?.cancel()
         val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
@@ -591,6 +621,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     private companion object {
         const val LINK_TIMEOUT_MS = 45_000L
+        const val DROPPED_MS = 15_000L
         const val CLOSE_GRACE_MS = 4_000L
         const val STALL_MS = 60_000L
         const val NOTICE_MS = 500L

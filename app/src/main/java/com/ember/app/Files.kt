@@ -71,6 +71,14 @@ object Files {
         return Outgoing(uri, Meta(name, size, mime))
     }
 
+    /** Removes Nearby's temporary copy of a file that will never be saved. */
+    fun discard(ctx: Context, src: Payload.File) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 29) src.asUri()?.let { ctx.contentResolver.delete(it, null, null) }
+            else src.asJavaFile()?.delete()
+        }
+    }
+
     /**
      * Copies a received payload into Downloads/Ember and returns where it landed (null if it couldn't be saved).
      * Android 10+ goes through MediaStore, so no storage permission is needed. Android 8-9 writes to the app's

@@ -18,10 +18,8 @@ Kotlin + Jetpack Compose, in the visual language of Still: black paper, Fraunces
   another app can come forward. The notification carries the same progress, and on Android 16 it is a live
   update in the status bar.
 - **Nothing ends on its own.** A queued batch stays queued and the app keeps listening for as long as you are
-  in send mode. Pulling the orb down is the only way to cancel, and it works mid-transfer too. Cancelling also
-  empties the queue, so the next send starts clean; from receive, pushing the orb up is the same cancel.
-  Mid-transfer it has to be a real pull to the other side: a brush, a wobble or a drag that ends where it started
-  is ignored, so a stray touch cannot throw away a transfer and its queue.
+  in send mode. While linking or transferring, the orb and Back are locked: the ✕ is the only way to cancel,
+  and it cancels on both phones. For several receivers, use "send to another" after each one.
 - **Share many.** Share → Ember works for one file or a whole selection from Gallery or Files. A file already on
   the list is not added twice.
 - **While bytes move** the small line reads speed and time left; when it ends, the result shows the average

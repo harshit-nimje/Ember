@@ -11,6 +11,7 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
+import com.google.android.gms.nearby.connection.BandwidthInfo
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
 import com.google.android.gms.nearby.connection.ConnectionOptions
@@ -62,12 +63,16 @@ class Courier(context: Context, private val out: Out) {
         fun delivered(index: Int)
         /** Receiver only: file [index] of [count] is announced, and the batch is [bytes] long in total. */
         fun meta(m: Meta, index: Int, count: Int, bytes: Long)
-        fun progress(index: Int, done: Long, total: Long)
+        /** [at] is the receiver's clock, or -1 when this count should not move the speed. */
+        fun progress(index: Int, done: Long, total: Long, at: Long)
+        fun cancelled()
+        /** Receiver only: a link went away before it was proven. */
+        fun dropped()
         fun received(file: Payload.File, m: Meta, index: Int, bytes: Long)
         fun sent()
-        /** Recoverable: the app keeps the queue and tries again. */
         /** Every phone currently visible around us, with its colour. Empty once discovery stops. */
         fun peers(list: List<Peer>)
+        /** Recoverable: the app keeps the queue and tries again. */
         fun retry(why: String)
         /** The stages the link has reached so far, live, so the page can show where it is stuck. */
         fun stage(trail: String)
@@ -119,6 +124,9 @@ class Courier(context: Context, private val out: Out) {
     private var toldAt = 0L                 // receiver: when progress was last reported
     private var filePayloadId = 0L
     private var sendIndex = 0
+
+    private var wide = false                // the link has reached its fast radio
+    private var waiting: Runnable? = null   // sender: first file, held until it does
 
     // receiver
     private var slot: Slot? = null
@@ -212,6 +220,7 @@ class Courier(context: Context, private val out: Out) {
     /** Forget the link that was (or was about to be) up, so the next one is not refused as a second link. */
     private fun dropLink() {
         peer = null; auth = null; peerOk = false; linked = false
+        wide = false; unhold()
     }
 
     fun stop() {
@@ -225,13 +234,38 @@ class Courier(context: Context, private val out: Out) {
         client.stopAllEndpoints()
     }
 
+    /** Tell the other phone, give the message a moment to leave, then let the caller tear down. */
+    fun cancel(then: () -> Unit) {
+        finished = true
+        unhold()
+        peer?.let { client.sendPayload(it, Payload.fromBytes(bytesOf(Wire.CANCEL.code))) }
+        main.postDelayed(then, 300L)
+    }
+
+    private fun unhold() {
+        waiting?.let { main.removeCallbacks(it) }
+        waiting = null
+    }
+
+    /** Bytes started on Bluetooth crawl, so wait (briefly) for the upgrade to Wi-Fi. */
+    private fun startSending(to: String) {
+        sendIndex = 0
+        if (wide) { sendNext(to); return }
+        val go = Runnable { waiting = null; sendNext(to) }
+        waiting = go
+        main.postDelayed(go, UPGRADE_MS)
+    }
+
     private fun clearTransfer() {
         finished = false
+        wide = false; unhold()
         hand = null; peer = null; auth = null; peerOk = false
         main.removeCallbacks(redo); target = null; attempts = 0; linked = false
         found.clear(); requested = false; filePayloadId = 0L; sendIndex = 0
         trace.clear(); out.stage("")
         if (peers.isNotEmpty()) { peers.clear(); out.peers(emptyList()) }
+        // Still set only if the file was never handed over to be saved.
+        incoming?.let { client.cancelPayload(incomingId); Files.discard(ctx, it) }
         slot = null; meta = null; incoming = null; incomingId = 0L; incomingDone = false; receivedCount = 0
     }
 
@@ -321,15 +355,18 @@ class Courier(context: Context, private val out: Out) {
     // ---- the connection ----------------------------------------------------------------------------
 
     private val lifecycle = object : ConnectionLifecycleCallback() {
+        override fun onBandwidthChanged(endpointId: String, info: BandwidthInfo) {
+            if (endpointId != peer || info.quality != BandwidthInfo.Quality.HIGH) return
+            wide = true
+            waiting?.let { main.removeCallbacks(it); it.run() }
+        }
+
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
             if (role == Role.NONE) { client.rejectConnection(endpointId); return }
             val old = peer
             if (old != null) {
-                // A link that is half-dead (never proved, never moved a byte) must not lock the phone out of every
-                // later one: that is how a single failed try used to make every try after it be refused. Only a
-                // link that is really moving bytes keeps the phone to itself.
-                val moving = peerOk && (meta != null || incoming != null || receivedCount > 0 || sendIndex > 0)
-                if (moving) { client.rejectConnection(endpointId); return }
+                // Only an unproven link gives way: a proven one may just be waiting for its fast radio.
+                if (peerOk) { client.rejectConnection(endpointId); return }
                 if (old != endpointId) client.disconnectFromEndpoint(old)
                 dropLink()
             }
@@ -350,7 +387,7 @@ class Courier(context: Context, private val out: Out) {
             if (!result.status.isSuccess) {
                 dropLink()
                 // The receiver just stays findable: the sender is the one that tries again.
-                if (role == Role.SEND) redoIn(RETRY_MS)
+                if (role == Role.SEND) redoIn(RETRY_MS) else out.dropped()
                 return
             }
             linked = true
@@ -366,8 +403,7 @@ class Courier(context: Context, private val out: Out) {
                     // is declared open and the files go straight away.
                     peerOk = true
                     client.sendPayload(endpointId, Payload.fromBytes(bytesOf(Wire.OPEN.code)))
-                    sendIndex = 0
-                    sendNext(endpointId)
+                    startSending(endpointId)
                 }
             }
         }
@@ -378,7 +414,7 @@ class Courier(context: Context, private val out: Out) {
             val proven = peerOk
             dropLink()
             if (!done && !proven) {
-                if (role == Role.SEND) redoIn(RETRY_MS)
+                if (role == Role.SEND) redoIn(RETRY_MS) else out.dropped()
                 return
             }
             if (!done) out.retry("The other phone let go.")
@@ -415,14 +451,14 @@ class Courier(context: Context, private val out: Out) {
                     val now = SystemClock.elapsedRealtime()
                     if (role == Role.RECEIVE && now - toldAt >= REPORT_MS) {
                         toldAt = now
-                        out.progress(sendIndex, update.bytesTransferred, update.totalBytes)
-                        client.sendPayload(endpointId, Payload.fromBytes(Got.encode(update.bytesTransferred)))
+                        out.progress(sendIndex, update.bytesTransferred, update.totalBytes, now)
+                        client.sendPayload(endpointId, Payload.fromBytes(Got.encode(update.bytesTransferred, now)))
                     }
                 }
                 PayloadTransferUpdate.Status.SUCCESS -> {
                     // The sender moves on when the receiver says it has the file (Ack), not now.
                     if (role == Role.RECEIVE) {
-                        out.progress(sendIndex, update.totalBytes, update.totalBytes)
+                        out.progress(sendIndex, update.totalBytes, update.totalBytes, -1L)
                         incomingDone = true
                         tryFinish()
                     }
@@ -435,13 +471,19 @@ class Courier(context: Context, private val out: Out) {
 
     private fun message(from: String, b: ByteArray) {
         // Before the handshake check: a link picked off the ring has none on the sending side.
+        if (b.size == 1 && b[0] == Wire.CANCEL.code.toByte()) {
+            finished = true
+            unhold()
+            out.cancelled()
+            return
+        }
         Got.decode(b)?.let {
-            if (role == Role.SEND && peerOk) files.getOrNull(sendIndex)?.let { f -> out.progress(sendIndex, it, f.meta.size) }
+            if (role == Role.SEND && peerOk) files.getOrNull(sendIndex)?.let { f -> out.progress(sendIndex, it, f.meta.size, Got.at(b)) }
             return
         }
         Ack.decode(b)?.let {
             if (role == Role.SEND && peerOk && it == sendIndex) {
-                files.getOrNull(it)?.let { f -> out.progress(it, f.meta.size, f.meta.size) }
+                files.getOrNull(it)?.let { f -> out.progress(it, f.meta.size, f.meta.size, -1L) }
                 out.delivered(it)
                 sendIndex++
                 sendNext(from)
@@ -458,6 +500,7 @@ class Courier(context: Context, private val out: Out) {
             Wire.SENDER -> if (role == Role.RECEIVE && !peerOk) {
                 if (proves(b, Wire.SENDER, h.secret, a)) {
                     peerOk = true
+                    quiet()
                     mark("proved")
                     client.sendPayload(from, Payload.fromBytes(Wire.proof(Wire.RECEIVER, h.secret, a)))
                 } else {
@@ -468,8 +511,7 @@ class Courier(context: Context, private val out: Out) {
                 if (proves(b, Wire.RECEIVER, h.secret, a)) {
                     peerOk = true
                     mark("proved")
-                    sendIndex = 0
-                    sendNext(from)
+                    startSending(from)
                 } else {
                     out.failed("Another phone answered. Nothing was sent.")
                 }
@@ -477,6 +519,7 @@ class Courier(context: Context, private val out: Out) {
             Wire.OPEN -> if (role == Role.RECEIVE && !peerOk) {
                 // Somebody chose this phone off their ring. No tap behind it, so nothing to prove.
                 peerOk = true
+                quiet()
             }
             Wire.SLOT -> if (role == Role.RECEIVE && peerOk) Slot.decode(b)?.let { slot = it }
             Wire.META -> if (role == Role.RECEIVE && peerOk && meta == null) {
@@ -493,6 +536,12 @@ class Courier(context: Context, private val out: Out) {
                 }
             }
         }
+    }
+
+    /** Advertising during a transfer takes airtime from it. */
+    private fun quiet() {
+        client.stopAdvertising()
+        advertisingId = null
     }
 
     /**
@@ -533,8 +582,12 @@ class Courier(context: Context, private val out: Out) {
         receivedCount++
         incoming = null; incomingDone = false; incomingId = 0L; meta = null
         if (receivedCount >= s.count) finished = true
-        peer?.let { client.sendPayload(it, Payload.fromBytes(Ack.encode(s.index))) }
         out.received(f, m, s.index, s.bytes)
+    }
+
+    /** Receiver: file [index] is saved, so the sender may now count it as delivered. */
+    fun saved(index: Int) {
+        peer?.let { client.sendPayload(it, Payload.fromBytes(Ack.encode(index))) }
     }
 
     // ---- failures ----------------------------------------------------------------------------------
@@ -570,6 +623,7 @@ class Courier(context: Context, private val out: Out) {
         private const val ACCEPT_MS = 25_000L
         private const val REPORT_MS = 200L
         private const val RETRY_MS = 800L
+        private const val UPGRADE_MS = 6_000L
         private const val ATTEMPTS = 3
         private const val NO_PLAY_SERVICES = "Google Play services is missing or out of date."
     }
