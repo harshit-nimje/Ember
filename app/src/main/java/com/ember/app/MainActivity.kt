@@ -44,8 +44,7 @@ class MainActivity : ComponentActivity() {
                     // polling on this side, which can bounce the screen in the middle of connecting.
                     combine(vm.phase, Armed.link) { it, link ->
                         // A reader cannot also be a tag, so reader mode is off while offering the iPhone link.
-                        if (it !is Phase.Send) Armed.link.value = null
-                        prefer(link != null && it is Phase.Send)
+                        prefer(link != null)
                         (it is Phase.Send && it.files.isNotEmpty() && link == null) ||
                             (it is Phase.Linking && it.sending) || (it is Phase.Moving && it.sending)
                     }.distinctUntilChanged().collect { reading ->

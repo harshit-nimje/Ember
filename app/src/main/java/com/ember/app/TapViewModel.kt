@@ -82,6 +82,12 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _peers = MutableStateFlow<List<Peer>>(emptyList())
     val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
 
+    /** Whether this phone offers the iPhone link while it is receiving. On unless the person turns it off. */
+    private val _iphone = MutableStateFlow(true)
+    val iphone: StateFlow<Boolean> = _iphone.asStateFlow()
+
+    fun setIphone(on: Boolean) { _iphone.value = on }
+
     /** Where the link has got to, live (found, asked, knock, link). Shown under the word linking so a stall explains itself. */
     private val _trail = MutableStateFlow("")
     val trail: StateFlow<String> = _trail.asStateFlow()

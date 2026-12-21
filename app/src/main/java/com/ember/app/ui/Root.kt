@@ -3,10 +3,14 @@ package com.ember.app.ui
 import androidx.compose.runtime.collectAsState
 import com.ember.app.Armed
 import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +42,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,6 +76,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ember.app.Access
 import com.ember.app.BuildConfig
@@ -155,6 +161,8 @@ fun Root(vm: TapViewModel) {
     val peers by vm.peers.collectAsStateWithLifecycle()
     val trail by vm.trail.collectAsStateWithLifecycle()
     val newer by vm.newer.collectAsStateWithLifecycle()
+    val iphone by vm.iphone.collectAsStateWithLifecycle()
+    val nfc = nfcOn()
     val view = LocalView.current
     val ctx = LocalContext.current
 
@@ -167,6 +175,12 @@ fun Root(vm: TapViewModel) {
         if (uris.isNotEmpty()) { Feel.queued(view); vm.add(uris) }
     }
     LaunchedEffect(Unit) { if (Access.granted(ctx)) vm.onAccess(true) }
+
+    // The phone being tapped is the tag, so the iPhone link belongs to the receiving side. Owned here, not by
+    // the page, so a page transition cannot leave it set after the mode has moved on.
+    LaunchedEffect(phase is Phase.Receive, iphone, nfc) {
+        Armed.link.value = if (phase is Phase.Receive && iphone && nfc) IPHONE_LINK else null
+    }
 
     // ---- where the orb sits ---------------------------------------------------------------------------
 
@@ -453,9 +467,14 @@ fun Root(vm: TapViewModel) {
         ) { ph ->
             when (ph) {
                 is Phase.NeedAccess -> AccessPage { Feel.press(view); ask.launch(Access.needed()) }
-                is Phase.Neutral -> ModePage(Mode.NEUTRAL, sad ?: note, emptyList(), {})
-                is Phase.Receive -> ModePage(Mode.RECEIVE, sad ?: note, emptyList(), {})
-                is Phase.Send -> ModePage(Mode.SEND, sad ?: note, ph.files, { vm.remove(it) }, peers.isNotEmpty())
+                is Phase.Neutral -> ModePage(Mode.NEUTRAL, sad ?: note, emptyList(), {}, nfc = nfc)
+                is Phase.Receive -> ModePage(
+                    Mode.RECEIVE, sad ?: note, emptyList(), {},
+                    iphone = iphone, onIphone = { vm.setIphone(it) }, nfc = nfc,
+                )
+                is Phase.Send -> ModePage(
+                    Mode.SEND, sad ?: note, ph.files, { vm.remove(it) }, peers.isNotEmpty(), nfc = nfc,
+                )
                 is Phase.Linking -> Bottom { Hint(sad ?: note ?: (if (trail.isEmpty()) "linking" else "linking  ·  $trail")) }
                 is Phase.Moving -> MovingPage(ph, heat)
                 is Phase.Done -> DonePage(ph, onOpen = { open(ph) }, onAgain = { Feel.press(view); vm.again() })
@@ -529,6 +548,40 @@ fun Root(vm: TapViewModel) {
     }
 }
 
+/** Where an iPhone is sent when it reads the tap. A page, not a transfer: see the README. */
+private const val IPHONE_LINK = "https://github.com/harshit-nimje/Ember"
+
+/**
+ * NFC on or off. It is not a setting the app can read and be told about: it arrives as a broadcast, and a value
+ * read once per recomposition goes stale the moment the person flips the tile.
+ */
+@Composable
+private fun nfcOn(): Boolean {
+    val ctx = LocalContext.current
+    var on by remember { mutableStateOf(NfcAdapter.getDefaultAdapter(ctx)?.isEnabled == true) }
+    DisposableEffect(ctx) {
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) {
+                on = NfcAdapter.getDefaultAdapter(ctx)?.isEnabled == true
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                ctx, rx, IntentFilter(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+        }
+        onDispose { runCatching { ctx.unregisterReceiver(rx) } }
+    }
+    return on
+}
+
+private fun openNfcSettings(ctx: Context) {
+    runCatching {
+        ctx.startActivity(Intent(Settings.ACTION_NFC_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
 /** A glow, a core lit from the upper left, and a hairline ring that widens as it breathes. */
 private fun DrawScope.orb(c: Color, at: Offset, r: Float, a: Float, b: Float) {
     if (r <= 1f) return
@@ -595,6 +648,9 @@ private fun ModePage(
     files: List<Outgoing>,
     onRemove: (Outgoing) -> Unit,
     hasPeers: Boolean = false,
+    iphone: Boolean = true,
+    onIphone: (Boolean) -> Unit = {},
+    nfc: Boolean = true,
 ) {
     val p = LocalPalette.current
 
@@ -606,7 +662,6 @@ private fun ModePage(
         while (true) { delay(BeatMs); beat++ }
     }
     val ctx = LocalContext.current
-    val nfc = NfcAdapter.getDefaultAdapter(ctx)?.isEnabled == true
     val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled != false
     val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files, hasPeers, nfc, wifi)
 
@@ -631,12 +686,20 @@ private fun ModePage(
                 }
             }
         }
-        if (mode == Mode.SEND && nfc) {
+        // Never hidden silently: if NFC is off, say so and offer to fix it, whatever the mode.
+        if (mode != Mode.NEUTRAL) {
             val link by Armed.link.collectAsState()
-            Box(Modifier.align(Alignment.TopEnd).padding(top = 68.dp)) {
-                // Test link for now: proves an iPhone reacts to the tap. It does not carry the files yet.
-                Action(if (link == null) "iPhone test" else "tap iPhone · stop", dim = link == null) {
-                    Armed.link.value = if (link == null) "https://github.com/harshit-nimje/Ember" else null
+            val label = when {
+                !nfc -> "turn NFC on"
+                mode == Mode.RECEIVE && link != null -> "iPhone link on"
+                mode == Mode.RECEIVE -> "offer iPhone link"
+                else -> null
+            }
+            if (label != null) {
+                Box(Modifier.align(Alignment.TopEnd).padding(top = 68.dp)) {
+                    Action(label, dim = !nfc || link == null) {
+                        if (!nfc) openNfcSettings(ctx) else onIphone(link == null)
+                    }
                 }
             }
         }

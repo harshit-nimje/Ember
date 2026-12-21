@@ -27,12 +27,14 @@ object Armed {
 class TapService : HostApduService() {
 
     private var tag: Ndef? = null
+    private var tagUrl: String? = null
 
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
         if (commandApdu == null) return Apdu.UNSUPPORTED
         if (!Apdu.isSelect(commandApdu)) {
             val url = Armed.link.value ?: return Apdu.NOT_FOUND
-            val t = tag ?: Ndef(url).also { tag = it }
+            // Rebuilt only when the link changes: a reader expects the same tag across a whole read sequence.
+            val t = if (tag != null && tagUrl == url) tag!! else Ndef(url).also { tag = it; tagUrl = url }
             return t.process(commandApdu)
         }
         val h = Armed.handshake ?: return Apdu.NOT_FOUND
