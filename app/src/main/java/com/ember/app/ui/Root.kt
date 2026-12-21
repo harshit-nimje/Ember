@@ -7,7 +7,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.net.Uri
 import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
 import android.provider.Settings
@@ -161,6 +160,7 @@ fun Root(vm: TapViewModel) {
     val peers by vm.peers.collectAsStateWithLifecycle()
     val trail by vm.trail.collectAsStateWithLifecycle()
     val newer by vm.newer.collectAsStateWithLifecycle()
+    val installing by vm.installing.collectAsStateWithLifecycle()
     val iphone by vm.iphone.collectAsStateWithLifecycle()
     val nfc = nfcOn()
     val view = LocalView.current
@@ -508,10 +508,19 @@ fun Root(vm: TapViewModel) {
             )
         }
 
-        // A newer Ember exists. It says so once, in the corner, and takes no for an answer.
+        // A newer Ember exists: tapping it downloads and opens the installer here, no browser in between.
         val fresh = newer
         val calm = phase is Phase.Neutral || phase is Phase.Receive || phase is Phase.Send
-        if (fresh != null && calm) {
+        val working = installing
+        if (working != null) {
+            Text(
+                working,
+                color = p.accent.copy(alpha = .8f),
+                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 16.sp,
+                modifier = Modifier.align(Alignment.TopEnd).systemBarsPadding()
+                    .padding(top = 78.dp, end = PagePad),
+            )
+        } else if (fresh != null && calm) {
             Column(
                 Modifier.align(Alignment.TopEnd).systemBarsPadding()
                     .padding(top = 72.dp, end = PagePad),
@@ -522,16 +531,8 @@ fun Root(vm: TapViewModel) {
                     color = p.accent,
                     fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 16.sp,
                     modifier = Modifier
-                        .pointerInput(fresh.url) {
-                            detectTapGestures {
-                                Feel.press(view)
-                                runCatching {
-                                    ctx.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(fresh.url))
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                }
-                            }
+                        .pointerInput(fresh.version) {
+                            detectTapGestures { Feel.press(view); vm.installUpdate() }
                         }
                         .padding(vertical = 6.dp),
                 )

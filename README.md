@@ -26,6 +26,9 @@ Kotlin + Jetpack Compose, in the visual language of Still: black paper, Fraunces
   speed it really managed. A received batch opens Downloads; a single file opens in its own app.
 - **While nothing is chosen**, the page talks to itself: one line at a time, teaching the gesture once and then
   saying whatever it likes.
+- **Updates install from inside the app.** When a newer release exists, the corner offers it; tapping downloads
+  the APK and opens the system installer. Android still asks you to confirm, and the first time you will have to
+  allow Ember to install apps.
 - **When an attempt fails**, the orb sinks and drains of colour for a moment and the queue is still there. Only
   a dead end (no Google Play services, Bluetooth off) stops everything and offers "again" or "leave it".
 

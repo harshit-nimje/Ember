@@ -9,6 +9,8 @@
     <!-- The only network use in the app: asking the repo whether a newer release exists. Transfers never
          touch it. A phone with no internet simply never hears about an update. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only ever used to hand a downloaded update to the system installer, which still asks the person. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- The transfer's own notification, and the foreground service that keeps it running when you leave. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />

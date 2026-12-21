@@ -74,6 +74,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _sad = MutableStateFlow<String?>(null)
     val sad: StateFlow<String?> = _sad.asStateFlow()
 
+    /** The update in flight: null when idle, otherwise the line the corner shows. */
+    private val _installing = MutableStateFlow<String?>(null)
+    val installing: StateFlow<String?> = _installing.asStateFlow()
+
     /** A newer release, if one exists and this phone has not been told to skip it. */
     private val _newer = MutableStateFlow<Update.Found?>(null)
     val newer: StateFlow<Update.Found?> = _newer.asStateFlow()
@@ -137,6 +141,39 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
                 .getSharedPreferences("ember", android.content.Context.MODE_PRIVATE)
                 .getString("skipped", null)
             if (found.version != skipped) _newer.value = found
+        }
+    }
+
+    /**
+     * Download this release and hand it to the installer. Android has no silent path for a normal app, so the
+     * last step is the system's own confirm dialog; everything before it happens here.
+     */
+    fun installUpdate() {
+        val found = _newer.value ?: return
+        if (_installing.value != null) return
+        val ctx = getApplication<Application>()
+        if (!Update.canInstall(ctx)) {
+            Update.askToInstall(ctx)
+            say("Allow installs from Ember, then tap again.")
+            return
+        }
+        _installing.value = "downloading"
+        viewModelScope.launch {
+            val apk = Update.fetch(ctx, found.url) { pct ->
+                _installing.value = if (pct < 0) "downloading" else "downloading $pct%"
+            }
+            if (apk == null) {
+                _installing.value = null
+                say("Couldn't download the update.")
+                return@launch
+            }
+            _installing.value = "opening installer"
+            if (!Update.install(ctx, apk)) {
+                _installing.value = null
+                say("Couldn't open the installer.")
+            } else {
+                _installing.value = null
+            }
         }
     }
 
