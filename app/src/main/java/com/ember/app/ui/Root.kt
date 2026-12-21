@@ -158,6 +158,7 @@ fun Root(vm: TapViewModel) {
     val sad by vm.sad.collectAsStateWithLifecycle()
     val peers by vm.peers.collectAsStateWithLifecycle()
     val queue by vm.queue.collectAsStateWithLifecycle()
+    val owed by vm.owed.collectAsStateWithLifecycle()
     val trail by vm.trail.collectAsStateWithLifecycle()
     val newer by vm.newer.collectAsStateWithLifecycle()
     val installing by vm.installing.collectAsStateWithLifecycle()
@@ -504,7 +505,7 @@ fun Root(vm: TapViewModel) {
                 is Phase.Receive -> ModePage(Mode.RECEIVE, sad ?: note, emptyList(), {}, nfc = nfc)
                 is Phase.Send -> ModePage(
                     Mode.SEND, sad ?: note, ph.files, { vm.remove(it) }, peers.isNotEmpty(),
-                    iphone = iphone, onIphone = { vm.setIphone(it) }, nfc = nfc,
+                    iphone = iphone, onIphone = { vm.setIphone(it) }, nfc = nfc, owed = owed,
                 )
                 is Phase.Linking -> Bottom { Hint(sad ?: note ?: (if (trail.isEmpty()) "linking" else "linking  ·  $trail")) }
                 is Phase.Moving -> MovingPage(ph, heat)
@@ -685,6 +686,7 @@ private fun ModePage(
     iphone: TapViewModel.IphoneLink? = null,
     onIphone: (Boolean) -> Unit = {},
     nfc: Boolean = true,
+    owed: List<String> = emptyList(),
 ) {
     val p = LocalPalette.current
 
@@ -697,7 +699,7 @@ private fun ModePage(
     }
     val ctx = LocalContext.current
     val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled != false
-    val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files, hasPeers, nfc, wifi)
+    val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files, hasPeers, nfc, wifi, owed)
 
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
         if (mode != Mode.NEUTRAL) {
@@ -742,7 +744,14 @@ private fun ModePage(
     }
 }
 
-private fun defaultLine(mode: Mode, files: List<Outgoing>, hasPeers: Boolean, nfc: Boolean, wifi: Boolean): String = when (mode) {
+private fun defaultLine(
+    mode: Mode,
+    files: List<Outgoing>,
+    hasPeers: Boolean,
+    nfc: Boolean,
+    wifi: Boolean,
+    owed: List<String> = emptyList(),
+): String = when (mode) {
     Mode.NEUTRAL -> "up to send, down to receive"
     Mode.RECEIVE -> when {
         !wifi -> "turn Wi-Fi on for speed. no network needed"
@@ -752,6 +761,9 @@ private fun defaultLine(mode: Mode, files: List<Outgoing>, hasPeers: Boolean, nf
     Mode.SEND -> when {
         files.isEmpty() -> "tap the glow to choose files"
         !wifi -> "turn Wi-Fi on for speed. no network needed"
+        // A fan that outlived the app: who this batch still owes, and nothing else. The orbs themselves are
+        // gone with the process that linked to them, so the names are the honest remainder.
+        owed.isNotEmpty() && !hasPeers -> "still owed to " + owed.joinToString("  ·  ")
         hasPeers -> if (nfc) "touch a phone, or tap a glow" else "tap a glow to send"
         else -> if (nfc) "touch the other phone" else "looking for phones. put the other in receive"
     }

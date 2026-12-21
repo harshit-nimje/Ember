@@ -109,6 +109,18 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     val at: StateFlow<Int> = _at.asStateFlow()
 
     /**
+     * Names this batch still owes, from a queue that outlived the app. Shown on the page as a line, never drawn
+     * as an orb: the endpoint that would have carried the bytes died with the process that knew it.
+     */
+    private val _owed = MutableStateFlow<List<String>>(emptyList())
+    val owed: StateFlow<List<String>> = _owed.asStateFlow()
+
+    /** Names that already have this batch, keyed case-folded: a fan skips them instead of sending twice. */
+    private var served: Map<String, String> = emptyMap()
+
+    private fun key(name: String): String = name.trim().lowercase()
+
+    /**
      * The iPhone link: null when off, [IphoneLink.url] null while the queue is still uploading. Only ever
      * switched on from send mode, where the files are.
      */
@@ -156,6 +168,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val courier = Courier(app, this)
     private val meter = SpeedMeter()
 
+    /** The same file the update check and the skip already use. Written on this thread, in a prefs apply(). */
+    private val prefs by lazy {
+        getApplication<Application>().getSharedPreferences("ember", android.content.Context.MODE_PRIVATE)
+    }
+
     /** The colour this phone shows up as in someone else's ring, and carries into its notification. */
     val colour by lazy { Colour.of(app) }
 
@@ -177,6 +194,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private var sadJob: Job? = null
 
     init {
+        recall()
         lookForNewer()
         // The receiving phone learns of a touch from the NFC service, which lives outside any screen.
         viewModelScope.launch {
@@ -334,12 +352,70 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     /** Nothing is on its way to a fan of orbs any more. */
     private fun clearQueue() {
-        if (_queue.value.isEmpty() && _at.value == 0) return
-        _queue.value = emptyList()
-        _at.value = 0
+        if (_queue.value.isNotEmpty() || _at.value != 0) {
+            _queue.value = emptyList()
+            _at.value = 0
+        }
+        served = emptyMap()
+        _owed.value = emptyList()
+        keep()
     }
 
     private fun names(): List<String> = _queue.value.map { it.name }
+
+    // ---- what the phone remembers ------------------------------------------------------------------
+
+    /**
+     * Write the batch and the queue down, or wipe them when there is nothing left to remember. This is a prefs
+     * apply(): the remembering happens on disk, in the background, with no service and nothing held awake for it.
+     * Only a fan queue is kept — an ordinary one-phone batch is not something a restart should resurrect.
+     */
+    private fun keep() {
+        val live = _queue.value
+        val items =
+            if (live.isNotEmpty()) live.mapIndexed { i, t -> Tray.Item(t.name, t.colour, i < _at.value) }
+            else _owed.value.map { Tray.Item(it, 0, false) } + served.values.map { Tray.Item(it, 0, true) }
+        if (items.isEmpty() || files.isEmpty()) {
+            wipe()
+            return
+        }
+        prefs.edit()
+            .putString(
+                "trayFiles",
+                Tray.files(files.map { Tray.File(it.uri.toString(), it.meta.name, it.meta.size, it.meta.mime) }),
+            )
+            .putString("trayQueue", Tray.queue(items))
+            .apply()
+    }
+
+    private fun wipe() {
+        prefs.edit().remove("trayFiles").remove("trayQueue").apply()
+    }
+
+    /**
+     * A queue that outlived the app. Every link died with the process — an endpoint id is only good for the
+     * session that opened it — so what comes back is the batch itself, plus who this batch was for and who
+     * already has it. The page says who is still owed; the next fan skips the ones that are done.
+     */
+    private fun recall() {
+        val fs = Tray.readFiles(prefs.getString("trayFiles", null))
+        val items = Tray.readQueue(prefs.getString("trayQueue", null))
+        if (fs.isEmpty() || items.isEmpty()) {
+            wipe()
+            return
+        }
+        files = fs.mapNotNull { f ->
+            val u = runCatching { Uri.parse(f.uri) }.getOrNull() ?: return@mapNotNull null
+            Outgoing(u, Meta(f.name, f.size, f.mime))
+        }
+        if (files.isEmpty()) {
+            wipe()
+            return
+        }
+        mode = Mode.SEND
+        served = items.filter { it.done }.associate { key(it.name) to it.name }
+        _owed.value = items.filter { !it.done }.map { it.name }
+    }
 
     private fun resting(): Phase = when (mode) {
         Mode.NEUTRAL -> Phase.Neutral
@@ -441,13 +517,19 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     fun linkAll(ps: List<Peer>) {
         val send = _phase.value as? Phase.Send ?: return
         if (busy()) return
-        val unique = ps.distinctBy { it.id }
-        if (unique.isEmpty()) return
+        // A phone that already has this batch is not asked for it twice — the only thing that survives a
+        // restart about a phone is the name it goes by, so that is what the ledger is matched on.
+        val unique = ps.distinctBy { it.id }.filter { it.name.isBlank() || key(it.name) !in served }
+        if (unique.isEmpty()) {
+            if (ps.isNotEmpty()) say("Those orbs already have this batch.")
+            return
+        }
         if (send.files.isEmpty()) { say("Pick something to send first."); return }
         if (unique.size == 1) { link(unique[0]); return }
         val q = unique.map { Target(it.id, it.name.ifEmpty { "a phone" }, it.colour, it.endpointId) }
         _queue.value = q
         _at.value = 0
+        keep()
         _phase.value = Phase.Linking(true, send.files)
         startTimeout()
         courier.linkTo(q[0].endpointId)
@@ -722,6 +804,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         val next = _queue.value.getOrNull(_at.value + 1)
         if (next != null) {
             _at.value = _at.value + 1
+            keep()
             startedAt = SystemClock.elapsedRealtime()
             doneBefore = 0L
             total = files.sumOf { it.meta.size }
