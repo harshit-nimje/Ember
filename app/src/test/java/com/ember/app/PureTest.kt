@@ -484,3 +484,59 @@ class AckTest {
         assertNull(Ack.decode(byteArrayOf()))
     }
 }
+
+/**
+ * What a phone remembers across a restart: the batch, and who a fan queue was for. The format has to survive
+ * names and file names with separators in them, because those are the values it carries.
+ */
+class TrayTest {
+
+    @Test fun theBatchComesBackWhole() {
+        val files = listOf(
+            Tray.File("content://media/1", "report.pdf", 2_048L, "application/pdf"),
+            Tray.File("content://media/2", "holiday.mov", 90_000_000L, "video/quicktime"),
+        )
+        val back = Tray.readFiles(Tray.files(files))
+        assertEquals(2, back.size)
+        assertEquals("report.pdf", back[0].name)
+        assertEquals(2_048L, back[0].size)
+        assertEquals("application/pdf", back[0].mime)
+        assertEquals("content://media/2", back[1].uri)
+    }
+
+    @Test fun aFileNameCannotTurnOneRowIntoTwo() {
+        val odd = Tray.File("content://x", "a|b%7C\nc.txt", 1L, "text/plain")
+        val back = Tray.readFiles(Tray.files(listOf(odd)))
+        assertEquals(1, back.size)
+        assertEquals("a|b%7C\nc.txt", back[0].name)
+    }
+
+    @Test fun theQueueKeepsItsOrderColoursAndDoneFlags() {
+        val items = listOf(
+            Tray.Item("maya's pixel", 0xFF63D9B6.toInt(), true),
+            Tray.Item("pixel 7 pro", 0xFFFF8A4C.toInt(), false),
+        )
+        val back = Tray.readQueue(Tray.queue(items))
+        assertEquals(2, back.size)
+        assertEquals("maya's pixel", back[0].name)
+        assertEquals(0xFF63D9B6.toInt(), back[0].colour)
+        assertTrue(back[0].done)
+        assertEquals("pixel 7 pro", back[1].name)
+        assertEquals(0xFFFF8A4C.toInt(), back[1].colour)
+        assertFalse(back[1].done)
+    }
+
+    @Test fun nothingStoredReadsAsNothing() {
+        assertTrue(Tray.readFiles(null).isEmpty())
+        assertTrue(Tray.readQueue(null).isEmpty())
+        assertTrue(Tray.readFiles("").isEmpty())
+        assertTrue(Tray.readQueue("").isEmpty())
+        assertTrue(Tray.readFiles("7\nnonsense").isEmpty())     // a version this build cannot read
+        assertTrue(Tray.readQueue("1\nonly-one-field").isEmpty())
+    }
+
+    @Test fun anEmptyBatchWritesAVersionAndReadsBackEmpty() {
+        assertTrue(Tray.readFiles(Tray.files(emptyList())).isEmpty())
+        assertTrue(Tray.readQueue(Tray.queue(emptyList())).isEmpty())
+    }
+}

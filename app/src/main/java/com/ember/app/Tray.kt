@@ -1,0 +1,73 @@
+package com.ember.app
+
+/*
+ * What is waiting to be handed over, written down.
+ *
+ * The queue lives in memory while it runs, but a phone gets put down, a process gets killed, and a batch that was
+ * half delivered should not come back as a mystery. So the batch and the queue are also kept as text in the same
+ * SharedPreferences file everything else uses — a prefs apply(), which is a disk write and nothing more: no
+ * service, no wake lock, nothing that has to stay alive to keep remembering.
+ *
+ * Everything here is plain JVM, so the format is covered by unit tests that run anywhere (PureTest).
+ *
+ * Two shapes, both line-per-entry, both versioned by their first line:
+ *   files:  <uri>|<size>|<name>|<mime>
+ *   queue:  <name>|<argb colour>|<done 0 or 1>
+ *
+ * The separator is escaped inside every field, so a file called "a|b" or an orb called "maya's pixel" cannot
+ * turn one row into two.
+ */
+object Tray {
+
+    /** One file of the batch, as text. */
+    class File(val uri: String, val name: String, val size: Long, val mime: String)
+
+    /** One orb of the queue: what it was called, the colour it showed, and whether it has the batch already. */
+    class Item(val name: String, val colour: Int, val done: Boolean)
+
+    private const val V = "1"
+
+    fun files(list: List<File>): String =
+        (listOf(V) + list.map { esc(it.uri) + "|" + it.size + "|" + esc(it.name) + "|" + esc(it.mime) })
+            .joinToString("\n")
+
+    fun readFiles(text: String?): List<File> {
+        val rows = rows(text) ?: return emptyList()
+        return rows.mapNotNull { row ->
+            val f = row.split('|')
+            if (f.size < 4) return@mapNotNull null
+            val size = f[1].toLongOrNull() ?: return@mapNotNull null
+            File(unesc(f[0]), unesc(f[2]), size, unesc(f[3]))
+        }
+    }
+
+    fun queue(items: List<Item>): String =
+        (listOf(V) + items.map {
+            esc(it.name) + "|" + (it.colour.toLong() and 0xFFFFFFFFL).toString(16) + "|" + (if (it.done) "1" else "0")
+        }).joinToString("\n")
+
+    fun readQueue(text: String?): List<Item> {
+        val rows = rows(text) ?: return emptyList()
+        return rows.mapNotNull { row ->
+            val f = row.split('|')
+            if (f.size < 3) return@mapNotNull null
+            val colour = f[1].toLongOrNull(16)?.toInt() ?: 0
+            Item(unesc(f[0]), colour, f[2] == "1")
+        }
+    }
+
+    /** The rows after the version line, or null for nothing worth reading. */
+    private fun rows(text: String?): List<String>? {
+        if (text.isNullOrBlank()) return null
+        val all = text.split('\n')
+        if (all.firstOrNull() != V) return null
+        return all.drop(1).filter { it.isNotEmpty() }
+    }
+
+    private fun esc(s: String): String =
+        s.replace("%", "%25").replace("|", "%7C").replace("\n", "%0A")
+
+    /** The escapes are undone in the reverse order they were applied, so "%257C" comes back as "%7C". */
+    private fun unesc(s: String): String =
+        s.replace("%0A", "\n").replace("%7C", "|").replace("%25", "%")
+}
