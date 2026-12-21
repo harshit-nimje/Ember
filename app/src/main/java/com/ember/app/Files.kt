@@ -20,7 +20,10 @@ import java.io.InputStream
 object Access {
     /** What the radio needs. Without these, nothing can move. */
     fun radio(): List<String> = buildList {
-        if (Build.VERSION.SDK_INT <= 31) add(Manifest.permission.ACCESS_FINE_LOCATION)
+        // Google's table drops location above Android 12, but Nearby still refuses to discover without it on
+        // many phones (8034 / 8036). Both together: Android 12+ ignores a request for fine on its own.
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= 31) {
             add(Manifest.permission.BLUETOOTH_SCAN)
             add(Manifest.permission.BLUETOOTH_ADVERTISE)

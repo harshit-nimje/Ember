@@ -55,6 +55,9 @@ until the receiver's proof checks out.
 
 - **One peer at a time, app open on both phones.** Receiving does not work from the background.
 - **NFC phone-to-phone varies by maker.** Test on more than one pair. Without NFC the ring still works.
+- **It asks for location.** Nearby Connections will not discover nearby phones without the location permission
+  and location switched on, on a lot of devices, whatever the Android version. Nothing is ever used to find
+  where you are: the permission is the price of the radio, and the app says so when it is missing.
 - **Compiles and its unit tests pass in CI, but it has not been run on a device.** The handshake, framing,
   proofs, slots, batch offsets, ETA, version tags, the orb's release rules are covered
   (58 tests); the radio behaviour is

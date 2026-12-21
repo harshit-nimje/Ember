@@ -1,10 +1,12 @@
 package com.ember.app
 
 import android.content.Context
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.nearby.Nearby
@@ -512,7 +514,12 @@ class Courier(context: Context, private val out: Out) {
             CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED,
             CommonStatusCodes.SERVICE_DISABLED -> out.failed(NO_PLAY_SERVICES)
             ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR -> out.failed("Bluetooth is off. Turn it on and touch again.")
-            else -> out.retry("The radio stumbled. Trying again.")
+            else -> {
+                val on = ctx.getSystemService(LocationManager::class.java)
+                    ?.let { LocationManagerCompat.isLocationEnabled(it) } ?: true
+                // The number is the only thing that says why, so it goes on the page.
+                out.retry(if (on) "The radio stumbled (${code ?: e.javaClass.simpleName}). Trying again." else "Turn Location on. Nearby needs it to look around.")
+            }
         }
     }
 

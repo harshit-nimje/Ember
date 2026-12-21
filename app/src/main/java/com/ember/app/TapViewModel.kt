@@ -519,7 +519,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     override fun retry(why: String) {
         val attempting = _phase.value is Phase.Linking || _phase.value is Phase.Moving
-        if (attempting) failedAttempt(why) else rearm()
+        // Say it even when idle: a radio that never starts otherwise looks like an empty room.
+        if (attempting) failedAttempt(why) else { say(why); rearm() }
     }
 
     override fun stage(trail: String) { _trail.value = trail }
