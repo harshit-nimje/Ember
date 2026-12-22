@@ -440,6 +440,12 @@ class Courier(context: Context, private val out: Out) {
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
             if (endpointId != peer || finished) return
             if (!result.status.isSuccess) {
+                // A link that is already up and already proven is not on trial again. Nearby re-negotiates the
+                // same connection when it changes transport, and a second result that is not a success used to
+                // tear down a link that was carrying files: the receiver dropped its peer and its proof, kept a
+                // knock on screen it would never prove, and threw away every payload that followed while the
+                // sender — whose own result had succeeded — went on sending into it.
+                if (linked && peerOk) return
                 dropLink()
                 // The receiver just stays findable: the sender is the one that tries again.
                 if (role == Role.SEND) redoIn(RETRY_MS) else out.dropped()
