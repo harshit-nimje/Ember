@@ -14,7 +14,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -28,6 +27,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -209,10 +210,21 @@ fun Root(vm: TapViewModel) {
     }
     var orbY by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
+    var dragVelocityY by remember { mutableFloatStateOf(0f) }
     var glide by remember { mutableIntStateOf(0) }
+    val darkTheme = LocalDark.current
+    val sendFiles = (phase as? Phase.Send)?.files.orEmpty()
+    val mascot = rememberMascotState(
+        phase = phase,
+        files = sendFiles,
+        sad = sad != null,
+        dragVelocityY = dragVelocityY,
+        dragging = dragging,
+    )
 
     LaunchedEffect(settle, glide, dragging) {
         if (dragging) return@LaunchedEffect        // the finger is in charge; stop any glide mid-flight
+        dragVelocityY = 0f
         val from = orbY
         if (from == settle) return@LaunchedEffect
         val start = withFrameNanos { it }
@@ -389,9 +401,22 @@ fun Root(vm: TapViewModel) {
                     drawCircle(glow.copy(alpha = .14f), radius = 24.dp.toPx(), center = Offset(to, at.y))
                     drawCircle(glow, radius = 5.5f.dp.toPx(), center = Offset(to, at.y))
                 } else {
-                    val r = size.width * .16f * orbScale * (1f + .05f * b)
+                    val r = size.width * .19f * orbScale * (1f + .04f * b)
                     if (orbAlpha > 0.01f && r > 1f) {
-                        orb(glow, at, r, orbAlpha * (1f - sheet), b)
+                        val mood = mascot.moodFor(phase, sendFiles.size, sad != null)
+                        drawEmberMascot(
+                            c = glow,
+                            anchor = at,
+                            r = r,
+                            alpha = orbAlpha * (1f - sheet),
+                            breath = b,
+                            state = mascot,
+                            mood = mood,
+                            files = sendFiles,
+                            darkTheme = darkTheme,
+                            inkColor = p.ink,
+                            accentColor = p.accent,
+                        )
                     }
                 }
 
@@ -419,21 +444,70 @@ fun Root(vm: TapViewModel) {
             .pointerInput(movable, stopPx) {
                 if (!movable) { dragging = false; return@pointerInput }
                 detectVerticalDragGestures(
-                    onDragStart = { dragging = true },
+                    onDragStart = {
+                        dragging = true
+                        mascot.wake()
+                    },
                     onVerticalDrag = { _, dy ->
+                        dragVelocityY = dy
                         orbY = (orbY + dy).coerceIn(-stopPx * 1.8f, stopPx * 1.8f)
                     },
                     onDragEnd = {
                         dragging = false
+                        dragVelocityY = 0f
                         // The view model decides whether this release counts: mid-transfer only a real pull
                         // to the other side cancels. Either way the orb glides back to wherever it belongs.
                         vm.setMode(Orb.landing(orbY, stopPx))
                         glide++
                     },
-                    onDragCancel = { dragging = false; glide++ },
+                    onDragCancel = {
+                        dragging = false
+                        dragVelocityY = 0f
+                        glide++
+                    },
                 )
             }
     ) {
+        // Subtle whispered thought drifting quietly near the mascot (never loud or cluttered)
+        val thought = mascot.thought
+        val tAlpha = mascot.thoughtAlpha.value * (1f - sheet)
+        if (thought != null && tAlpha > 0.01f && phase !is Phase.Moving && phase !is Phase.NeedAccess) {
+            val thoughtOffsetY = if (sendFiles.isNotEmpty()) 64.dp else (-78).dp
+            Text(
+                thought,
+                color = p.ink.copy(alpha = 0.48f * tAlpha),
+                fontFamily = Type.serif(300, italic = true),
+                fontStyle = FontStyle.Italic,
+                fontSize = 14.sp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset {
+                        val rx = (sheet * pageW * .42f + with(density) { mascot.roamX.value.dp.toPx() }).roundToInt()
+                        val ry = (drawnY + with(density) { (thoughtOffsetY + mascot.roamY.value.dp - 4.dp * tAlpha).toPx() }).roundToInt()
+                        IntOffset(rx, ry)
+                    }
+                    .graphicsLayer { alpha = tAlpha },
+            )
+        }
+
+        // Tiny overflow badge when more than 5 files are stacked on its head
+        if (sendFiles.size > 5 && phase is Phase.Send) {
+            Text(
+                "+${sendFiles.size - 5}",
+                color = p.accent.copy(alpha = 0.72f * (1f - sheet)),
+                fontFamily = Type.serif(400, italic = true),
+                fontStyle = FontStyle.Italic,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset {
+                        val rx = (sheet * pageW * .42f + with(density) { (mascot.roamX.value.dp + 38.dp).toPx() }).roundToInt()
+                        val ry = (drawnY + with(density) { (mascot.roamY.value.dp - 118.dp).toPx() }).roundToInt()
+                        IntOffset(rx, ry)
+                    },
+            )
+        }
+
         // The orb is the control. It has no ink of its own; this is just the target around the glow.
         Box(
             Modifier
@@ -444,15 +518,34 @@ fun Root(vm: TapViewModel) {
                     detectTapGestures(
                         onTap = {
                             Feel.press(view)
-                            when (vm.phase.value) {
-                                is Phase.Send -> pick.launch(arrayOf("*/*"))
-                                is Phase.Receive -> vm.say("Waiting for a phone that has a file.")
-                                is Phase.Neutral -> vm.say("Up to send. Down to receive.")
+                            when (val cur = vm.phase.value) {
+                                is Phase.Send -> {
+                                    mascot.poke(isSendWithFiles = cur.files.isNotEmpty())
+                                    pick.launch(arrayOf("*/*"))
+                                }
+                                is Phase.Receive -> {
+                                    mascot.poke(isSendWithFiles = false)
+                                    vm.say("Waiting for a phone that has a file.")
+                                }
+                                is Phase.Neutral -> {
+                                    mascot.poke(isSendWithFiles = false)
+                                }
                                 else -> {}
                             }
                         },
                         onLongPress = {
-                            if (vm.phase.value is Phase.Send) { Feel.press(view); pick.launch(arrayOf("*/*")) }
+                            Feel.dial(view)
+                            when (val cur = vm.phase.value) {
+                                is Phase.Send -> {
+                                    if (cur.files.isNotEmpty()) {
+                                        mascot.poke(isSendWithFiles = true)
+                                    } else {
+                                        mascot.pet()
+                                        pick.launch(arrayOf("*/*"))
+                                    }
+                                }
+                                else -> mascot.pet()
+                            }
                         },
                     )
                 }
@@ -722,13 +815,17 @@ private fun ModePage(
         }
         if (mode == Mode.SEND && files.isNotEmpty()) {
             Column(Modifier.align(Alignment.BottomStart).padding(bottom = 92.dp)) {
-                files.take(4).forEach { f -> key(f.uri) { Reveal(0) { FileRow(f, onRemove) } } }
+                files.take(4).forEachIndexed { idx, f ->
+                    key(f.uri) { Reveal(idx * 65) { FileRow(f, onRemove) } }
+                }
                 if (files.size > 4) {
-                    Text(
-                        "+${files.size - 4} more",
-                        color = p.ink.copy(alpha = .3f),
-                        fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 15.sp,
-                    )
+                    Reveal(4 * 65) {
+                        Text(
+                            "+${files.size - 4} more",
+                            color = p.ink.copy(alpha = .3f),
+                            fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 15.sp,
+                        )
+                    }
                 }
             }
         }
@@ -789,8 +886,10 @@ private fun defaultLine(
 @Composable
 private fun FileRow(f: Outgoing, onRemove: (Outgoing) -> Unit) {
     val p = LocalPalette.current
+    val view = LocalView.current
     var dx by remember(f) { mutableFloatStateOf(0f) }
-    val slide by animateFloatAsState(dx, spring(stiffness = 900f), label = "slide")
+    var armed by remember(f) { mutableStateOf(false) }
+    val slide by animateFloatAsState(dx, spring(dampingRatio = 0.72f, stiffness = 700f), label = "slide")
     Row(
         Modifier
             .fillMaxWidth()
@@ -798,9 +897,29 @@ private fun FileRow(f: Outgoing, onRemove: (Outgoing) -> Unit) {
             .offset { IntOffset(slide.roundToInt(), 0) }
             .graphicsLayer { alpha = (1f + slide / 260.dp.toPx()).coerceIn(.2f, 1f) }
             .pointerInput(f) {
+                val threshold = -110.dp.toPx()
                 detectHorizontalDragGestures(
-                    onHorizontalDrag = { _, d -> dx = (dx + d).coerceAtMost(0f) },
-                    onDragEnd = { if (dx < -110.dp.toPx()) onRemove(f) else dx = 0f },
+                    onHorizontalDrag = { _, d ->
+                        dx = (dx + d).coerceAtMost(0f)
+                        val past = dx < threshold
+                        if (past != armed) {
+                            armed = past
+                            if (past) Feel.dial(view)
+                        }
+                    },
+                    onDragEnd = {
+                        if (dx < threshold) {
+                            Feel.aside(view)
+                            onRemove(f)
+                        } else {
+                            dx = 0f
+                            armed = false
+                        }
+                    },
+                    onDragCancel = {
+                        dx = 0f
+                        armed = false
+                    },
                 )
             },
         verticalAlignment = Alignment.CenterVertically,
@@ -988,11 +1107,19 @@ private fun Bottom(content: @Composable () -> Unit) {
     }
 }
 
-/** The one quiet line at the foot of the page. Changing text crossfades. */
+/** The one quiet line at the foot of the page. Changing text glides softly up and crossfades. */
 @Composable
 private fun Hint(text: String, modifier: Modifier = Modifier) {
     val p = LocalPalette.current
-    Crossfade(targetState = text, modifier = modifier, animationSpec = tween(600, easing = Soft), label = "hint") { t ->
+    AnimatedContent(
+        targetState = text,
+        modifier = modifier,
+        transitionSpec = {
+            (slideInVertically(tween(420, easing = Soft)) { it / 3 } + fadeIn(tween(420, easing = Soft))) togetherWith
+                (slideOutVertically(tween(240, easing = Soft)) { -it / 4 } + fadeOut(tween(240, easing = Soft)))
+        },
+        label = "hint",
+    ) { t ->
         Text(
             t, color = p.ink.copy(alpha = .32f),
             fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
