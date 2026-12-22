@@ -539,4 +539,46 @@ class TrayTest {
         assertTrue(Tray.readFiles(Tray.files(emptyList())).isEmpty())
         assertTrue(Tray.readQueue(Tray.queue(emptyList())).isEmpty())
     }
+
+    @Test fun aMeasuredRunComesBackWhole() {
+        val runs = mapOf("maya's pixel" to Tray.Run(90_000_000L, 4_000L))
+        val back = Tray.readSpeeds(Tray.speeds(runs))
+        assertEquals(90_000_000L, back["maya's pixel"]!!.bytes)
+        assertEquals(4_000L, back["maya's pixel"]!!.ms)
+        assertEquals(22_500.0, back["maya's pixel"]!!.rate, 0.001)
+    }
+
+    @Test fun nothingMeasuredReadsAsNothing() {
+        assertTrue(Tray.readSpeeds(null).isEmpty())
+        assertTrue(Tray.readSpeeds("").isEmpty())
+        assertTrue(Tray.readSpeeds("9\nnonsense|1|1").isEmpty())     // a version this build cannot read
+        assertTrue(Tray.readSpeeds("1\nname|not-a-number|5").isEmpty())
+        assertTrue(Tray.readSpeeds(Tray.speeds(emptyMap())).isEmpty())
+    }
+
+    @Test fun theFastestPhoneIsServedFirst() {
+        val speeds = mapOf(
+            "quick" to Tray.Run(1_000_000L, 1_000L),
+            "slow" to Tray.Run(1_000_000L, 20_000L),
+        )
+        assertEquals(listOf(2, 0, 1), Tray.rank(listOf("slow", "never", "quick"), speeds))
+    }
+
+    @Test fun aPhoneNeverMeasuredKeepsTheSweepOrderAtTheEnd() {
+        val speeds = mapOf("quick" to Tray.Run(1_000_000L, 1_000L))
+        assertEquals(listOf(2, 0, 1), Tray.rank(listOf("a", "b", "quick"), speeds))
+        assertEquals(listOf(0, 1, 2), Tray.rank(listOf("a", "b", "c"), emptyMap()))
+    }
+
+    @Test fun aStalledPhoneIsMarkedSlowAndRankedLast() {
+        // The mark skipTarget leaves: one byte in ten minutes, which any real run outranks.
+        val stalled = Tray.Run(1L, 600_000L)
+        val real = Tray.Run(1_000L, 1_000L)
+        assertEquals(listOf(1, 0), Tray.rank(listOf("stalled", "real"), mapOf("stalled" to stalled, "real" to real)))
+    }
+
+    @Test fun rankingIgnoresCaseAndPaddingInTheName() {
+        val speeds = mapOf("maya's pixel" to Tray.Run(2_000L, 1_000L))
+        assertEquals(listOf(1, 0), Tray.rank(listOf("other", "  Maya's Pixel "), speeds))
+    }
 }

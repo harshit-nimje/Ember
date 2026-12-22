@@ -329,6 +329,24 @@ class Courier(context: Context, private val out: Out) {
         linkTo(next)
     }
 
+    /**
+     * Drop the link this fan is on without ending the fan: the view model is about to aim the same batch at the
+     * phone after this one. Everything the next link needs — [files] and the discovery that found the others —
+     * is kept, which is what [retarget] does too; this is the version for a link that stalled and must be
+     * silenced before the beat between two phones, or its last payloads would arrive mid-handover.
+     */
+    fun dropPeer() {
+        if (role != Role.SEND) return
+        main.removeCallbacks(redo)
+        peer?.let { client.disconnectFromEndpoint(it) }
+        dropLink()
+        requested = false
+        finished = false
+        sendIndex = 0
+        attempts = 0
+        filePayloadId = 0L
+    }
+
     /** One try at linking. A try that fails or hangs is torn down and made again, [ATTEMPTS] times. */
     private fun request(id: String) {
         target = id
@@ -377,7 +395,10 @@ class Courier(context: Context, private val out: Out) {
 
     private val lifecycle = object : ConnectionLifecycleCallback() {
         override fun onBandwidthChanged(endpointId: String, info: BandwidthInfo) {
-            if (endpointId != peer || info.quality != BandwidthInfo.Quality.HIGH) return
+            // Medium is already faster than the Bluetooth the link starts on, so a phone that never reaches HIGH
+            // — the cheaper and older ones — no longer spends the whole hold waiting for an upgrade that will
+            // not come. LOW is the only quality worth waiting past.
+            if (endpointId != peer || info.quality == BandwidthInfo.Quality.LOW) return
             wide = true
             waiting?.let { main.removeCallbacks(it); it.run() }
         }
@@ -651,7 +672,7 @@ class Courier(context: Context, private val out: Out) {
         private const val ACCEPT_MS = 25_000L
         private const val REPORT_MS = 200L
         private const val RETRY_MS = 800L
-        private const val UPGRADE_MS = 6_000L
+        private const val UPGRADE_MS = 3_000L
         private const val ATTEMPTS = 3
         private const val NO_PLAY_SERVICES = "Google Play services is missing or out of date."
     }
