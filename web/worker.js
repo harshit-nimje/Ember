@@ -4,6 +4,9 @@ const MAX = 100 * 1024 * 1024;       // shortcut: one request per file (Workers 
 
 const esc = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const enc = s => encodeURIComponent(s).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
+// Formats safe to show inline (never SVG or HTML).
+const IMG = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic' };
+const kindOf = name => IMG[name.split('.').pop().toLowerCase()];
 const say = (text, status) => new Response(text, { status });
 
 export default {
@@ -27,10 +30,11 @@ export default {
     if (kind === 'f' && name) {
       const o = await env.BUCKET.get(`${id}/${n}/${name}`);
       if (!o || !fresh(o)) return say('This link has expired.', 404);
+      const view = new URL(req.url).searchParams.has('view') && kindOf(name);
       return new Response(o.body, { headers: {
-        'content-type': 'application/octet-stream',
+        'content-type': view || 'application/octet-stream',
         'content-length': String(o.size),
-        'content-disposition': `attachment; filename*=UTF-8''${enc(name)}`,
+        'content-disposition': `${view ? 'inline' : 'attachment'}; filename*=UTF-8''${enc(name)}`,
         'x-content-type-options': 'nosniff',
         'cache-control': 'no-store',
       } });
@@ -41,13 +45,15 @@ export default {
       .map(o => { const [, i, ...rest] = o.key.split('/'); return { i: Number(i), name: rest.join('/'), size: o.size }; })
       .sort((a, b) => a.i - b.i);
     const rows = files.map(f =>
+      (kindOf(f.name) ? `<img loading="lazy" alt="" src="/f/${id}/${f.i}/${enc(f.name)}?view=1">` : '') +
       `<a href="/f/${id}/${f.i}/${enc(f.name)}">${esc(f.name)}<small>${(f.size / 1048576).toFixed(1)} MB · download</small></a>`
     ).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>Ember</title>
 <style>:root{color-scheme:light dark}body{font:17px/1.4 Georgia,serif;max-width:30rem;margin:0 auto;padding:3rem 1.5rem}
 h1{font-weight:300;font-style:italic}a{display:block;padding:1rem 0;border-bottom:1px solid #8884;color:inherit;text-decoration:none;overflow-wrap:anywhere}
-small{display:block;opacity:.55}</style><h1>ember</h1>${rows || '<p>This link has expired.</p>'}`,
-      { status: files.length ? 200 : 404, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+small{display:block;opacity:.55}img{display:block;max-width:100%;border-radius:12px;margin-top:1.5rem}</style><h1>ember</h1>${rows && '<p><small>Hold a picture to save it to Photos. Links last one hour.</small></p>'}${rows || '<p>This link has expired.</p>'}`,
+      { status: files.length ? 200 : 404, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'" } });
   },
 };

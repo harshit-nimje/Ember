@@ -62,7 +62,7 @@ object Update {
                             }
                         }
                     }
-                    if (out.length() < 1024) return@runCatching null
+                    if (out.length() < 1024 || (total > 0 && out.length() != total)) return@runCatching null
                     out
                 } finally {
                     conn.disconnect()

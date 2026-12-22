@@ -15,6 +15,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -701,6 +708,9 @@ private fun ModePage(
     val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled != false
     val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files, hasPeers, nfc, wifi, owed)
 
+    val url = if (mode == Mode.SEND) iphone?.url else null
+    var code by remember(url) { mutableStateOf(url != null) }
+
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
         if (mode != Mode.NEUTRAL) {
             Text(
@@ -712,7 +722,7 @@ private fun ModePage(
         }
         if (mode == Mode.SEND && files.isNotEmpty()) {
             Column(Modifier.align(Alignment.BottomStart).padding(bottom = 92.dp)) {
-                files.take(4).forEach { FileRow(it, onRemove) }
+                files.take(4).forEach { f -> key(f.uri) { Reveal(0) { FileRow(f, onRemove) } } }
                 if (files.size > 4) {
                     Text(
                         "+${files.size - 4} more",
@@ -722,25 +732,31 @@ private fun ModePage(
                 }
             }
         }
-        // The iPhone handoff, in send mode where the files are. Never hidden silently: with NFC off the corner
-        // says so and opens the switch, instead of the control simply not being there.
-        if (mode != Mode.NEUTRAL && Settings.iphone) {
+        // The iPhone handoff: the code works with or without NFC.
+        if (mode == Mode.SEND && Settings.iphone) {
             val label = when {
-                !nfc -> "turn NFC on"
-                mode == Mode.SEND && iphone?.url != null -> "tap iPhone · stop"
-                mode == Mode.SEND && iphone != null -> "uploading ${iphone.percent}% · stop"
-                mode == Mode.SEND -> "iPhone link"
-                else -> null
+                iphone?.url != null -> "show code"
+                iphone != null -> "uploading ${iphone.percent}% · stop"
+                else -> "iPhone link"
             }
-            if (label != null) {
-                Box(Modifier.align(Alignment.TopEnd).padding(top = 68.dp)) {
-                    Action(label, dim = !nfc || iphone == null) {
-                        if (!nfc) openNfcSettings(ctx) else onIphone(iphone == null)
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 68.dp)) {
+                Action(label, dim = iphone == null) {
+                    when {
+                        iphone?.url != null -> code = true
+                        else -> onIphone(iphone == null)
                     }
                 }
             }
         }
         Hint(small, Modifier.align(Alignment.BottomStart).padding(bottom = 40.dp))
+    }
+    AnimatedVisibility(
+        visible = code && url != null,
+        enter = fadeIn(tween(350, easing = Soft)) + scaleIn(tween(500, easing = Soft), initialScale = .94f),
+        exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = .97f),
+    ) {
+        val last = remember { url.orEmpty() }
+        LinkCard(last, nfc, onClose = { code = false }, onStop = { onIphone(false) })
     }
 }
 
@@ -774,11 +790,13 @@ private fun defaultLine(
 private fun FileRow(f: Outgoing, onRemove: (Outgoing) -> Unit) {
     val p = LocalPalette.current
     var dx by remember(f) { mutableFloatStateOf(0f) }
+    val slide by animateFloatAsState(dx, spring(stiffness = 900f), label = "slide")
     Row(
         Modifier
             .fillMaxWidth()
             .height(46.dp)
-            .offset { IntOffset(dx.roundToInt(), 0) }
+            .offset { IntOffset(slide.roundToInt(), 0) }
+            .graphicsLayer { alpha = (1f + slide / 260.dp.toPx()).coerceIn(.2f, 1f) }
             .pointerInput(f) {
                 detectHorizontalDragGestures(
                     onHorizontalDrag = { _, d -> dx = (dx + d).coerceAtMost(0f) },
@@ -857,11 +875,9 @@ private fun QueueRow(name: String, index: Int, at: Int, frac: Float) {
     val p = LocalPalette.current
     val done = index < at
     val live = index == at
-    val fill = when {
-        done -> 1f
-        live -> frac
-        else -> 0f
-    }
+    val fill by animateFloatAsState(
+        if (done) 1f else if (live) frac else 0f, tween(300, easing = LinearEasing), label = "fill",
+    )
     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -1008,11 +1024,20 @@ private fun Big(text: String) {
 @Composable
 private fun Action(text: String, dim: Boolean = false, onClick: () -> Unit) {
     val p = LocalPalette.current
+    val click by rememberUpdatedState(onClick)
+    var down by remember { mutableStateOf(false) }
+    val press by animateFloatAsState(if (down) 1f else 0f, spring(stiffness = 600f), label = "press")
     Text(
         text, color = if (dim) p.ink.copy(alpha = .4f) else p.accent,
         fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 24.sp,
         modifier = Modifier
-            .pointerInput(Unit) { detectTapGestures(onTap = { onClick() }) }
+            .graphicsLayer { scaleX = 1f - .05f * press; scaleY = scaleX; alpha = 1f - .3f * press }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = { down = true; tryAwaitRelease(); down = false },
+                    onTap = { click() },
+                )
+            }
             .padding(vertical = 10.dp),
     )
 }
