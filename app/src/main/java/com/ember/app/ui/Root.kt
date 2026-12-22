@@ -111,6 +111,12 @@ private val Stop = 104.dp
 /** How far it sinks when something fails. */
 private val Sink = 34.dp
 
+/**
+ * The orb's own tap target: a square this wide, centred on the glow. The glow is the control, and this is the
+ * reach a thumb gets at it — the ring is told the same number so it never claims a tap meant for the orb.
+ */
+private val OrbTarget = 220.dp
+
 /** How long the orb takes to glide to a stop after you let go, in milliseconds. */
 private const val GlideMs = 460f
 
@@ -513,7 +519,7 @@ fun Root(vm: TapViewModel) {
             Modifier
                 .align(Alignment.Center)
                 .offset { IntOffset((sheet * pageW * .42f).roundToInt(), drawnY.roundToInt()) }
-                .size(220.dp)
+                .size(OrbTarget)
                 .pointerInput(phase::class) {
                     detectTapGestures(
                         onTap = {
@@ -585,6 +591,7 @@ fun Root(vm: TapViewModel) {
                     moving = busy,
                     orbY = drawnY,
                     breath = breath.value,
+                    hold = OrbTarget / 2,
                     onTap = { vm.link(it) },
                     onFan = { vm.linkAll(it) },
                 )
