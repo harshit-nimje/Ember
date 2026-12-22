@@ -4,8 +4,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import kotlinx.coroutines.delay
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -232,19 +236,50 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
 }
 
 /**
- * A row arrives a little after the one above it, a little lower and a little further left, so the page assembles
- * itself as the finger pulls it in rather than appearing as a block. All of it is a function of [open].
+ * A row arrives distinctly after the one above it — top ones settling in first, followed smoothly by the ones
+ * below — with a whisper-soft vertical lift, horizontal drift, and subtle fade. While the finger drags the
+ * sheet, [open] modulates the motion directly; once past the open threshold, each row cascades cleanly in.
  */
 @Composable
 private fun Group(i: Int, open: Float, content: @Composable () -> Unit) {
-    val t = ((open - i * .055f) / .5f).coerceIn(0f, 1f)
+    val p = LocalPalette.current
+    val reveal = remember { Animatable(0f) }
+    val engaged = open > 0.12f
+    LaunchedEffect(engaged) {
+        if (engaged) {
+            delay(i * 68L)
+            reveal.animateTo(1f, tween(460, easing = Soft))
+        } else {
+            reveal.snapTo(0f)
+        }
+    }
+    // Blend finger-driven swipe responsiveness with the smooth staggered cascade
+    val dragFactor = ((open - i * 0.04f) / 0.55f).coerceIn(0f, 1f)
+    val t = Soft.transform((reveal.value * (0.35f + 0.65f * dragFactor)).coerceIn(0f, 1f))
+
     Box(
         Modifier.graphicsLayer {
             alpha = t
-            translationY = (1f - t) * 22.dp.toPx()
-            translationX = (1f - t) * -18.dp.toPx()
+            translationY = (1f - t) * 20.dp.toPx()
+            translationX = (1f - t) * -14.dp.toPx()
         }
-    ) { Column { content() } }
+    ) {
+        Column {
+            content()
+            if (i < 4) {
+                Spacer(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .graphicsLayer {
+                            scaleX = t
+                            alpha = t * 0.10f
+                        }
+                        .background(p.ink),
+                )
+            }
+        }
+    }
 }
 
 /** Tap it, or drag it left, to go back to the orb. */
@@ -309,7 +344,11 @@ private fun Item(
     val curStep by rememberUpdatedState(onStep)
     val press = remember { MutableInteractionSource() }
     val down by press.collectIsPressedAsState()
-    val squash by animateFloatAsState(if (down && !dim) .988f else 1f, tween(110), label = "squash")
+    val squash by animateFloatAsState(
+        if (down && !dim) .982f else 1f,
+        spring(dampingRatio = 0.65f, stiffness = 520f),
+        label = "squash",
+    )
 
     Column(
         Modifier
@@ -349,7 +388,7 @@ private fun Item(
             AnimatedContent(
                 targetState = value,
                 transitionSpec = {
-                    (slideInVertically(tween(220)) { it / 2 } + fadeIn(tween(220))) togetherWith
+                    (slideInVertically(tween(240, easing = Soft)) { it / 2 } + fadeIn(tween(240, easing = Soft))) togetherWith
                         (slideOutVertically(tween(160)) { -it / 2 } + fadeOut(tween(160)))
                 },
                 label = "value",
@@ -365,14 +404,20 @@ private fun Item(
             }
         }
         if (note != null) {
-            Text(
-                note,
-                color = p.ink.copy(alpha = .32f),
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
-                fontSize = NoteSize, lineHeight = NoteLine,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Crossfade(
+                targetState = note,
+                animationSpec = tween(260, easing = Soft),
+                label = "note",
                 modifier = Modifier.padding(top = 3.dp),
-            )
+            ) { n ->
+                Text(
+                    n,
+                    color = p.ink.copy(alpha = .32f),
+                    fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
+                    fontSize = NoteSize, lineHeight = NoteLine,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
