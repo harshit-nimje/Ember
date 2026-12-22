@@ -150,6 +150,10 @@ class ListenService : Service() {
 
     private fun listen() {
         if (courier != null) return
+        // The page behind this phone may be offering this same tap already, and one process has one Nearby
+        // client: a second advertisement under the same name is refused, and the room is left with a half-dead
+        // link — a knock that never gets proved — instead of two. The page wins; it is the one being looked at.
+        if (Armed.byApp) { stopSelf(); return }
         val h = Armed.handshake ?: Handshake.withId(Settings.deviceId(this)).also { Armed.handshake = it }
         val c = Courier(this, out)
         courier = c
@@ -193,6 +197,10 @@ class ListenService : Service() {
 
         override fun received(file: Payload.File, m: Meta, index: Int, bytes: Long) {
             val where = Files.save(this@ListenService, file, m)
+            // The sender counts a file delivered only when this phone says it has it, and it waits for that
+            // before it calls the batch sent. Without this the listener took the file and never answered: the
+            // sender's bar reached 100% and stayed there for ever, with the file sitting in Downloads.
+            if (where != null) courier?.saved(index)
             arrived++
             foreground(
                 if (where != null) "saved " + m.name else "couldn't save " + m.name,
@@ -204,8 +212,17 @@ class ListenService : Service() {
                 stopSelf()
                 return
             }
-            // The batch is in: nothing is moving any more, so the notification goes with it.
-            if (index + 1 >= batch) quiet()
+            // The batch is in: nothing is moving any more, so the notification goes with it. The window the
+            // tile promised is not over though, so the advertisement has to come back — [Courier] stopped it
+            // when the link was proven, and a phone that stopped advertising while its tile says "listening"
+            // is exactly a tap that lands on nobody.
+            if (index + 1 >= batch) {
+                quiet()
+                scope.launch {
+                    delay(ADVERTISE_AGAIN_MS)
+                    if (Arm.armed(this@ListenService)) findable()
+                }
+            }
         }
 
         override fun sent() = Unit
@@ -223,6 +240,14 @@ class ListenService : Service() {
             Arm.off(this@ListenService)
             stopSelf()
         }
+    }
+
+    /** Findable again after a batch, still under the name the tile promised. */
+    private fun findable() {
+        val c = courier ?: return
+        if (Armed.byApp) return
+        val h = Armed.handshake ?: Handshake.withId(Settings.deviceId(this)).also { Armed.handshake = it }
+        c.receive(h, Colour.of(this), Settings.orb(this))
     }
 
     private fun foreground(title: String, text: String = "", percent: Int? = null) {
@@ -274,6 +299,9 @@ class ListenService : Service() {
         private const val CHANNEL = "listen"
         private const val ID = 0x1EC
 
+        /** How long after the last file the advertisement comes back: the last Ack has to leave first. */
+        private const val ADVERTISE_AGAIN_MS = 1_500L
+
         /**
          * Ask for the listener. A refusal is fine: it means the system said no, and nothing is listening.
          *
@@ -283,6 +311,9 @@ class ListenService : Service() {
          * [listen] ignores a second courier.
          */
         fun begin(ctx: Context) {
+            // The page is findable already; asking for the listener here would only make the two fight over the
+            // one Nearby client this process has.
+            if (Armed.byApp) return
             runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, ListenService::class.java)) }
         }
 
