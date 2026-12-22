@@ -126,6 +126,15 @@ class Courier(context: Context, private val out: Out) {
     private var sendIndex = 0
 
     private var wide = false                // the link has reached its fast radio
+    private var began = false               // the files have started going to this link
+    private var openEcho: String? = null    // sender: waiting for the receiver to say it read the OPEN
+
+    /** The fallback for a peer too old to echo an open link: go anyway, after a beat. */
+    private val openGo = Runnable {
+        val id = openEcho ?: return@Runnable
+        openEcho = null
+        if (role == Role.SEND) startSending(id)
+    }
     private var waiting: Runnable? = null   // sender: first file, held until it does
 
     // receiver
@@ -221,6 +230,7 @@ class Courier(context: Context, private val out: Out) {
     private fun dropLink() {
         peer = null; auth = null; peerOk = false; linked = false
         wide = false; unhold()
+        began = false; openEcho = null; main.removeCallbacks(openGo)
     }
 
     fun stop() {
@@ -249,6 +259,8 @@ class Courier(context: Context, private val out: Out) {
 
     /** Bytes started on Bluetooth crawl, so wait (briefly) for the upgrade to Wi-Fi. */
     private fun startSending(to: String) {
+        if (began) return
+        began = true
         sendIndex = 0
         if (wide) { sendNext(to); return }
         val go = Runnable { waiting = null; sendNext(to) }
@@ -259,6 +271,7 @@ class Courier(context: Context, private val out: Out) {
     private fun clearTransfer() {
         finished = false
         wide = false; unhold()
+        began = false; openEcho = null; main.removeCallbacks(openGo)
         hand = null; peer = null; auth = null; peerOk = false
         main.removeCallbacks(redo); target = null; attempts = 0; linked = false
         found.clear(); requested = false; filePayloadId = 0L; sendIndex = 0
@@ -441,11 +454,16 @@ class Courier(context: Context, private val out: Out) {
                     val token = a ?: EMPTY
                     client.sendPayload(endpointId, Payload.fromBytes(Wire.proof(Wire.SENDER, h.secret, token)))
                 } else {
-                    // Picked off the ring rather than tapped: there is no shared secret to prove, so the link
-                    // is declared open and the files go straight away.
+                    // Picked off the ring rather than tapped: there is no shared secret to prove, so the link is
+                    // declared open. The files wait for the receiver's echo of that OPEN: sending them straight
+                    // away raced a slow phone, which could still be reading the OPEN when the first file landed
+                    // and threw it away. If the echo never comes, an older peer is on the other end and the files
+                    // go anyway, which is exactly what used to happen every time.
                     peerOk = true
                     client.sendPayload(endpointId, Payload.fromBytes(bytesOf(Wire.OPEN.code)))
-                    startSending(endpointId)
+                    openEcho = endpointId
+                    main.removeCallbacks(openGo)
+                    main.postDelayed(openGo, OPEN_ECHO_MS)
                 }
             }
         }
@@ -472,7 +490,12 @@ class Courier(context: Context, private val out: Out) {
                 Payload.Type.BYTES -> payload.asBytes()?.let { message(endpointId, it) }
                 Payload.Type.FILE -> {
                     val f = payload.asFile()
-                    if (role == Role.RECEIVE && peerOk && incoming == null && f != null) {
+                    // Take the bytes even if the link is not proven *yet*. On a slow phone the first file can
+                    // arrive before the OPEN/proof byte payload has been read, and cancelling it there was the
+                    // whole of the "stalls part-way and never finishes" report: the sender was never told, so
+                    // its bar froze and its stall timer did the rest. Nothing is saved or acknowledged until
+                    // the link is proven — see [tryFinish] — so holding the payload costs no trust.
+                    if (role == Role.RECEIVE && incoming == null && f != null && f.size <= MAX_FILE) {
                         incoming = f
                         incomingId = payload.id
                     } else {
@@ -565,10 +588,21 @@ class Courier(context: Context, private val out: Out) {
                     out.failed("Another phone answered. Nothing was sent.")
                 }
             }
-            Wire.OPEN -> if (role == Role.RECEIVE && !peerOk) {
-                // Somebody chose this phone off their ring. No tap behind it, so nothing to prove.
-                peerOk = true
-                quiet()
+            Wire.OPEN -> when {
+                // The receiver has read the OPEN. Only now may the files go.
+                role == Role.SEND -> {
+                    main.removeCallbacks(openGo)
+                    openEcho = null
+                    startSending(from)
+                }
+                !peerOk -> {
+                    // Somebody chose this phone off their ring. No tap behind it, so nothing to prove.
+                    peerOk = true
+                    quiet()
+                    // Say it back. A sender that is waiting starts its files on this, so a slow phone can no
+                    // longer be still reading the OPEN when the first file lands.
+                    client.sendPayload(from, Payload.fromBytes(bytesOf(Wire.OPEN.code)))
+                }
             }
             Wire.SLOT -> if (role == Role.RECEIVE && peerOk) Slot.decode(b)?.let { slot = it }
             Wire.META -> if (role == Role.RECEIVE && peerOk && meta == null) {
@@ -624,9 +658,19 @@ class Courier(context: Context, private val out: Out) {
 
     private fun tryFinish() {
         if (finished || role != Role.RECEIVE || !incomingDone) return
+        // Proven before it is kept. The payload is accepted early so a slow phone cannot lose the race with the
+        // OPEN byte, but nothing leaves this function — no save, no Ack — until the link has said who it is.
+        if (!peerOk) return
         val f = incoming ?: return
         val m = meta ?: return
         val s = slot ?: return
+        if (f.size > MAX_FILE || m.size > MAX_FILE) {
+            // Nothing in this app makes a file that big, and a payload that says it is is a way to fill the disk.
+            client.cancelPayload(incomingId)
+            incoming = null; incomingDone = false; incomingId = 0L; meta = null; slot = null
+            out.retry("That file is too big to take.")
+            return
+        }
         mark("got")
         receivedCount++
         incoming = null; incomingDone = false; incomingId = 0L; meta = null
@@ -670,9 +714,16 @@ class Courier(context: Context, private val out: Out) {
         private const val RESCAN_MS = 4_000L
         private const val STALL_MS = 12_000L
         private const val ACCEPT_MS = 25_000L
-        private const val REPORT_MS = 200L
+        private const val REPORT_MS = 400L
         private const val RETRY_MS = 800L
         private const val UPGRADE_MS = 3_000L
+
+        /** How long a sender waits for the receiver to echo an open link before assuming an older peer. */
+        private const val OPEN_ECHO_MS = 2_500L
+
+        /** A file bigger than this is refused rather than written: nothing here makes one, and a payload that
+         *  claims to be is a way to fill the phone's disk. */
+        private const val MAX_FILE = 2L * 1024 * 1024 * 1024
         private const val ATTEMPTS = 3
         private const val NO_PLAY_SERVICES = "Google Play services is missing or out of date."
     }

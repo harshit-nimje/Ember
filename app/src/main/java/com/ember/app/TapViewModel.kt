@@ -792,6 +792,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             return
         }
         if (index + 1 >= count) {
+            // The tap's secret proved this link. On phones that hand Nearby no auth token, that secret *is* the
+            // whole credential, and it used to live as long as the app did — so a proof captured off one link
+            // could be replayed on another. A fresh secret after every batch closes that window.
+            Armed.handshake = null
             _phase.value = Phase.Done(
                 sending = false,
                 count = count,
