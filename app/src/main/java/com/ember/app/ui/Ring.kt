@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -72,6 +74,8 @@ internal fun Ring(
     moving: Boolean,
     orbY: Float,
     breath: Float,
+    /** The orb's own target, as a radius around its centre. A finger in here belongs to the orb, not the ring. */
+    hold: Dp,
     onTap: (Peer) -> Unit,
     onFan: (List<Peer>) -> Unit,
 ) {
@@ -87,6 +91,10 @@ internal fun Ring(
 
     val orbitPx = with(density) { Orbit.toPx() }
     val reachPx = with(density) { Reach.toPx() }
+    val holdPx = with(density) { hold.toPx() }
+    // The orb glides while the sheet opens and settles; read where it is now rather than restarting the gesture
+    // handler (which used to be keyed on it) on every frame of that glide.
+    val centreY by rememberUpdatedState(orbY)
     val dotPx = with(density) { DotR.toPx() }
     val wobblePx = with(density) { 5.dp.toPx() }
     val labelPx = with(density) { LabelW.toPx() }
@@ -115,12 +123,17 @@ internal fun Ring(
         Modifier
             .fillMaxSize()
             .onSizeChanged { box = it }
-            .pointerInput(dots.map { it.id }, moving, orbY) {
+            .pointerInput(dots.map { it.id }, moving) {
                 if (moving || dots.isEmpty()) return@pointerInput
                 val n = dots.size
                 fun under(pos: Offset): Int? {
+                    // The orb is the control. A dot's grab area is generous — thumbs are wide — and the orbit is
+                    // close enough that the top of the orb's own halo falls inside it, so a tap meant for the
+                    // orb used to start a fan on the phone above it and the orb never heard about it. Nothing
+                    // inside the orb's target is ever the ring's.
+                    if (holdPx > 0f && (pos - Offset(size.width * .5f, size.height * .5f + centreY)).getDistance() <= holdPx) return null
                     for (i in 0 until n) {
-                        val c = dotCentre(i, n, size.width.toFloat(), size.height.toFloat(), orbitPx, 0f, orbY)
+                        val c = dotCentre(i, n, size.width.toFloat(), size.height.toFloat(), orbitPx, 0f, centreY)
                         if ((pos - c).getDistance() <= reachPx) return i
                     }
                     return null
