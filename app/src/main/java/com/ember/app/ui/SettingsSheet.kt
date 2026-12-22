@@ -6,6 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -55,6 +57,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -84,8 +87,9 @@ import com.ember.app.TapViewModel
  *    line reserves less height than its glyphs actually use — so the big words spilled over the small ones and
  *    the page read as a pile rather than a list. The type sizes below are the page's whole rhythm; nothing here
  *    may grow a line without growing the line box with it.
- * 2. [open] is the swipe itself, 0 to 1, written by the finger. The sheet's position, its paper's opacity and
- *    every row's stagger are functions of it, so the page follows the finger and settles only when it stops.
+ * 2. [open] is the swipe itself, 0 to 1, written by the finger. The sheet's position and its paper's opacity
+ *    are functions of it, so the page follows the finger and settles only when it stops; the rows' cascade
+ *    starts once it has arrived.
  */
 
 private val THEMES = arrayOf("system", "light", "dark")
@@ -236,32 +240,33 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
 }
 
 /**
- * A row arrives distinctly after the one above it — top ones settling in first, followed smoothly by the ones
- * below — with a whisper-soft vertical lift, horizontal drift, and subtle fade. While the finger drags the
- * sheet, [open] modulates the motion directly; once past the open threshold, each row cascades cleanly in.
+ * Each row slides in from the left, one after another — the top one first, each arrival clearly its own.
+ * Horizontal only: the row is already at its right height, so it travels right into place instead of dropping
+ * in from above. The cascade waits until the page has arrived ([open] at 1), so the stagger is seen rather
+ * than spent while the sheet is still travelling.
  */
 @Composable
 private fun Group(i: Int, open: Float, content: @Composable () -> Unit) {
     val p = LocalPalette.current
     val reveal = remember { Animatable(0f) }
-    val engaged = open > 0.12f
+    val engaged = open > 0.92f
     LaunchedEffect(engaged) {
         if (engaged) {
-            delay(i * 68L)
-            reveal.animateTo(1f, tween(460, easing = Soft))
+            delay(i * 90L)
+            reveal.animateTo(1f, tween(520, easing = LinearEasing))
         } else {
             reveal.snapTo(0f)
         }
     }
-    // Blend finger-driven swipe responsiveness with the smooth staggered cascade
-    val dragFactor = ((open - i * 0.04f) / 0.55f).coerceIn(0f, 1f)
-    val t = Soft.transform((reveal.value * (0.35f + 0.65f * dragFactor)).coerceIn(0f, 1f))
+    // Travel is spread evenly over the whole slide (a front-loaded curve finishes the move in the first blink
+    // and reads as a fade); the fade runs ahead of it so the row is visible while it is still moving right.
+    val slide = FastOutSlowInEasing.transform(reveal.value)
+    val fade = (reveal.value * 2.5f).coerceAtMost(1f)
 
     Box(
         Modifier.graphicsLayer {
-            alpha = t
-            translationY = (1f - t) * 20.dp.toPx()
-            translationX = (1f - t) * -14.dp.toPx()
+            alpha = fade
+            translationX = (1f - slide) * -40.dp.toPx()
         }
     ) {
         Column {
@@ -272,8 +277,9 @@ private fun Group(i: Int, open: Float, content: @Composable () -> Unit) {
                         .fillMaxWidth()
                         .height(1.dp)
                         .graphicsLayer {
-                            scaleX = t
-                            alpha = t * 0.10f
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            scaleX = slide
+                            alpha = slide * 0.10f
                         }
                         .background(p.ink),
                 )
