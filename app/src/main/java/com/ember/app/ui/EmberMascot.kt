@@ -61,6 +61,20 @@ internal enum class MascotMood {
     SAD,
 }
 
+/**
+ * A small piece of business for a mascot that has been left alone: the things a toddler does when it thinks
+ * nobody is watching. Each one is a face for a moment, and a few of them move it a little.
+ */
+internal enum class MascotBit(val holdMs: Long) {
+    NONE(0),
+    WINK(720),
+    SQUINT(900),
+    GAPE(820),
+    PUFF(1_100),
+    SPARKLE(1_000),
+    HICCUP(620),
+}
+
 private object MascotLines {
     val idle = listOf(
         "hm?",
@@ -159,6 +173,9 @@ internal class MascotState {
     var walkPhase by mutableFloatStateOf(0f)
     var ambientTime by mutableFloatStateOf(0f)
     var walking by mutableStateOf(false)
+
+    /** The little bit of business it is in the middle of while nothing is happening. See [MascotBit]. */
+    var bit by mutableStateOf(MascotBit.NONE)
 
     // Sweat drop cycle for struggling states (0..1)
     var sweatProgress by mutableFloatStateOf(0f)
@@ -268,15 +285,42 @@ internal fun rememberMascotState(
         state.armReach.animateTo(target, spring(dampingRatio = 0.5f, stiffness = 200f))
     }
 
-    // ---- nodding off: one small plop, then still ----
-    LaunchedEffect(mood) {
-        if (mood != MascotMood.SLEEPY) return@LaunchedEffect
-        // The hop it may have been in the middle of is already over (SLEEPY has no hop), so this is the landing:
-        // squashed wide by the plop, a small rebound, then settled and still until it is woken.
-        state.squash.snapTo(0f)
-        state.squash.animateTo(0.26f, tween(170, easing = FastOutSlowInEasing))
-        state.squash.animateTo(-0.05f, tween(150, easing = Soft))
-        state.squash.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 260f))
+    // ---- a toddler minding its own business ----
+    // Keyed on the things that decide the mood, not on the mood itself: the mood is recomputed every frame by the
+    // drawing, but this effect only sees what the last recomposition said, so keying on it could leave it asleep
+    // in here for a long time. It asks fresh each time instead.
+    LaunchedEffect(phase::class, files.size, sad) {
+        state.bit = MascotBit.NONE
+        val bits = MascotBit.entries.filter { it != MascotBit.NONE }
+        while (true) {
+            delay(Random.nextLong(3_200L, 7_400L))
+            // Ask again: the mood this was launched with is a moment, not a promise.
+            val now = state.moodFor(phase, files.size, sad)
+            if (now != MascotMood.IDLE && now != MascotMood.CURIOUS) {
+                state.bit = MascotBit.NONE
+                continue
+            }
+            val bit = bits.random()
+            state.bit = bit
+            // The ones that move it too, so the face is not the only thing happening.
+            when (bit) {
+                MascotBit.HICCUP -> {
+                    state.squash.snapTo(-0.10f)
+                    state.squash.animateTo(0.14f, tween(90))
+                    state.squash.animateTo(0f, spring(dampingRatio = 0.4f, stiffness = 420f))
+                }
+                MascotBit.PUFF -> {
+                    state.squash.snapTo(0.07f)
+                    state.squash.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 300f))
+                    state.blush.animateTo(0.7f, tween(200))
+                }
+                MascotBit.SPARKLE -> state.blush.animateTo(0.5f, tween(160))
+                else -> {}
+            }
+            delay(bit.holdMs)
+            state.bit = MascotBit.NONE
+            if (bit == MascotBit.PUFF || bit == MascotBit.SPARKLE) state.blush.animateTo(0f, tween(450))
+        }
     }
 
     // ---- natural randomized blinking ----
@@ -304,20 +348,28 @@ internal fun rememberMascotState(
         // Whatever happens next, it is not walking: the flag was set before the glide, so a walk cancelled
         // half-way used to leave it waddling on the spot.
         state.walking = false
-        if (dragging || sad || phase is Phase.Moving || phase is Phase.NeedAccess) {
-            launch { state.roamX.animateTo(0f, spring(stiffness = 220f, dampingRatio = 0.72f)) }
-            launch { state.roamY.animateTo(0f, spring(stiffness = 220f, dampingRatio = 0.72f)) }
-            return@LaunchedEffect
-        }
-        // Asleep: it sits where it is and stays there, breathing, until something wakes it. Roaming used to carry
-        // on through this, because the loop asked whether a touch had put it to sleep — never whether it had
-        // nodded off on its own after twenty quiet seconds.
-        if (mood == MascotMood.SLEEPY) {
-            launch { state.roamX.animateTo(0f, tween(800, easing = Soft)) }
-            launch { state.roamY.animateTo(0f, tween(800, easing = Soft)) }
+
+        // Nodding off is a change of time, not of state, so this loop cannot wait to be restarted when it
+        // happens: it asks how the mascot feels before every walk, and a sleeping one sits down and stays there.
+        fun asleep() = state.moodFor(phase, files.size, sad) == MascotMood.SLEEPY
+        suspend fun sit() {
+            state.walking = false
+            state.roamX.snapTo(0f)      // unseen: the drawing ignores the roam entirely while it is asleep
+            state.roamY.snapTo(0f)
             launch { state.tilt.animateTo(0f, tween(500, easing = Soft)) }
             launch { state.lookX.animateTo(0f, tween(600, easing = Soft)) }
             launch { state.lookY.animateTo(0.25f, tween(600, easing = Soft)) }
+            // The plop. Any hop it was in the middle of is already over (SLEEPY has no hop), so this is the
+            // landing: squashed wide, a small rebound, then settled and still until it is woken.
+            state.squash.snapTo(0f)
+            state.squash.animateTo(0.26f, tween(170, easing = FastOutSlowInEasing))
+            state.squash.animateTo(-0.05f, tween(150, easing = Soft))
+            state.squash.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 260f))
+        }
+
+        if (dragging || sad || phase is Phase.Moving || phase is Phase.NeedAccess) {
+            launch { state.roamX.animateTo(0f, spring(stiffness = 220f, dampingRatio = 0.72f)) }
+            launch { state.roamY.animateTo(0f, spring(stiffness = 220f, dampingRatio = 0.72f)) }
             return@LaunchedEffect
         }
         // Keep the center area respected: tighter roam when carrying a precarious stack.
@@ -329,13 +381,24 @@ internal fun rememberMascotState(
         }
         val maxY = if (phase is Phase.Send && files.isNotEmpty()) 4f else 8f
 
+        // Only the falling asleep plops once; sitting is a state, not something to repeat every second.
+        var seated = false
         while (true) {
+            // Asleep: sat down and staying there. The loop keeps looking rather than ending, so waking up needs
+            // nothing to recompose to notice — a tap changes how it feels, not how it is laid out.
+            if (asleep()) {
+                if (!seated) { seated = true; sit() }
+                delay(700L)
+                continue
+            }
+            seated = false
             val pause = when {
                 phase is Phase.Neutral -> Random.nextLong(2400L, 4600L)
                 phase is Phase.Send && files.size >= 3 -> Random.nextLong(1400L, 2600L)
                 else -> Random.nextLong(2000L, 3800L)
             }
             delay(pause)
+            if (asleep()) continue
 
             val tx = (Random.nextFloat() * 2f - 1f) * maxX
             val ty = (Random.nextFloat() * 2f - 1f) * maxY
@@ -577,6 +640,13 @@ internal fun DrawScope.drawEmberMascot(
     val petted = mood == MascotMood.PETTED
     val droopy = mood == MascotMood.SAD || mood == MascotMood.SLEEPY
     val loaded = files.isNotEmpty()
+
+    // Asleep means at home. The drawing ignores the roam and the walk outright, so nothing can drag a sleeping
+    // mascot around — not even a walk that was still in flight when it nodded off.
+    val asleep = mood == MascotMood.SLEEPY
+    val roam = if (asleep) Offset.Zero else Offset(state.roamX.value.dp.toPx(), state.roamY.value.dp.toPx())
+    val walking = state.walking && !asleep
+    val bit = state.bit
     val weight = when (mood) {
         MascotMood.OVERLOADED -> 1f
         MascotMood.STRUGGLING -> 0.6f
@@ -585,8 +655,8 @@ internal fun DrawScope.drawEmberMascot(
     }
 
     // Motion: waddle, double hop, breathing, squash and stretch
-    val speed = if (state.walking) (state.roamX.velocity / 30f).coerceIn(-1f, 1f) else 0f
-    val step = if (state.walking) sin(state.walkPhase) else 0f
+    val speed = if (walking) (state.roamX.velocity / 30f).coerceIn(-1f, 1f) else 0f
+    val step = if (walking) sin(state.walkPhase) else 0f
     val beat = t % 4f
     val hop = when {
         happy -> abs(sin(t * 7f))
@@ -599,9 +669,9 @@ internal fun DrawScope.drawEmberMascot(
         (if (droopy) 0.1f else 0f)).coerceIn(-0.25f, 0.4f)
     val rx = u * (1f + squash * 0.5f)
     val ry = u * (1f - squash * 0.5f)
-    val ground = anchor.y + state.roamY.value.dp.toPx() + u * 0.82f
+    val ground = anchor.y + roam.y + u * 0.82f
     val center = Offset(
-        anchor.x + state.roamX.value.dp.toPx() + sin(t * 24f) * weight * 1.2f.dp.toPx(),
+        anchor.x + roam.x + sin(t * 24f) * weight * 1.2f.dp.toPx(),
         ground - ry * 0.82f - lift,
     )
     fun at(x: Float, y: Float) = center + Offset(x * rx, y * ry)
@@ -688,8 +758,8 @@ internal fun DrawScope.drawEmberMascot(
         }
         for (side in listOf(-1f, 1f)) {
             val phase = state.walkPhase + if (side > 0f) PI.toFloat() else 0f
-            val up = if (state.walking) maxOf(0f, sin(phase)) else hop * 0.5f
-            val swing = if (state.walking) cos(phase) * 0.16f * speed.sign else 0f
+            val up = if (walking) maxOf(0f, sin(phase)) else hop * 0.5f
+            val swing = if (walking) cos(phase) * 0.16f * speed.sign else 0f
             shape += limb(
                 at(side * 0.40f, 0.48f), at(side * 0.43f + swing, 0.70f - up * 0.14f), at(side * 0.41f, 0.62f),
                 u * 0.23f, u * (0.20f - up * 0.015f),
@@ -735,6 +805,20 @@ internal fun DrawScope.drawEmberMascot(
         // Face turns toward the gaze and running direction
         val fx = state.lookX.value * 0.14f + speed * 0.16f
         val fy = 0.14f + state.lookY.value * 0.1f + if (droopy) 0.08f else 0f
+
+        // Cheeks: the warmth of a pet or a poke, and the roundness of a held breath.
+        val cheeks = (state.blush.value.coerceIn(0f, 1f) * 0.55f + if (bit == MascotBit.PUFF) 0.55f else 0f)
+            .coerceIn(0f, 1f)
+        if (cheeks > 0.02f) {
+            for (side in listOf(-1f, 1f)) {
+                val c0 = at(fx + side * 0.62f, fy + 0.12f)
+                drawOval(
+                    glow.copy(alpha = alpha * 0.42f * cheeks),
+                    c0 - Offset(u * 0.15f, u * 0.09f), Size(u * 0.30f, u * 0.18f),
+                )
+            }
+        }
+
         val pen = Stroke(u * 0.065f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun line(build: Path.() -> Unit) = drawPath(Path().apply(build), glow, style = pen)
         fun Path.move(p: Offset) = moveTo(p.x, p.y)
@@ -747,6 +831,19 @@ internal fun DrawScope.drawEmberMascot(
             val e = u * 0.11f
             drawCircle(Brush.radialGradient(listOf(glow.copy(alpha = alpha * 0.35f), Color.Transparent), eye, e * 2.4f), e * 2.4f, eye)
             when {
+                // A bit of business while it is left alone: the face does something for a moment.
+                bit == MascotBit.WINK && side < 0f ->
+                    line { move(eye + Offset(-e, 0f)); curve(eye + Offset(0f, e * 0.9f), eye + Offset(e, 0f)) }
+                bit == MascotBit.SQUINT -> {
+                    // Narrowed, not shut: a squashed eye rather than the sleepy line or the wink's one lid.
+                    val hh = e * 1.15f
+                    drawOval(glow, eye - Offset(e * 0.8f, hh / 2f), Size(e * 1.6f, hh))
+                }
+                bit == MascotBit.GAPE -> {
+                    val wide = 1.35f
+                    val hh = e * 2.7f * wide * (1f - state.blink.value * 0.9f)
+                    drawOval(glow, eye - Offset(e * 0.8f * wide, hh / 2f), Size(e * 1.6f * wide, hh))
+                }
                 mood == MascotMood.OVERLOADED || mood == MascotMood.STRUGGLING -> line {
                     move(eye + Offset(side * e, -e)); dash(eye + Offset(-side * e * 0.7f, 0f)); dash(eye + Offset(side * e, e))
                 }
@@ -762,14 +859,19 @@ internal fun DrawScope.drawEmberMascot(
             }
         }
 
-        // "w" mouth
+        // "w" mouth — or a small open one for a gasp or for cheeks full of held breath
         val m = at(fx, fy + 0.07f)
         val w = u * 0.14f
-        val dip = if (mood == MascotMood.SAD) -w * 0.6f else w * 0.8f
-        line {
-            move(m + Offset(-w, 0f))
-            curve(m + Offset(-w / 2f, dip), m)
-            curve(m + Offset(w / 2f, dip), m + Offset(w, 0f))
+        if (bit == MascotBit.GAPE || bit == MascotBit.PUFF) {
+            val r = w * (if (bit == MascotBit.GAPE) 0.52f else 0.40f)
+            drawOval(glow, m - Offset(r, r * 1.1f), Size(r * 2f, r * 2.2f))
+        } else {
+            val dip = if (mood == MascotMood.SAD) -w * 0.6f else w * 0.8f
+            line {
+                move(m + Offset(-w, 0f))
+                curve(m + Offset(-w / 2f, dip), m)
+                curve(m + Offset(w / 2f, dip), m + Offset(w, 0f))
+            }
         }
 
     }
@@ -803,6 +905,24 @@ internal fun DrawScope.drawEmberMascot(
 
     // Little effects around the head
     val mark = light.copy(alpha = alpha)
+    // The sparkle bit: two four-point stars, out of phase, so it twinkles rather than blinks.
+    if (bit == MascotBit.SPARKLE) {
+        for (i in 0..1) {
+            val grow = sin(((t * 1.7f) + i * 0.5f) % 1f * PI.toFloat()).coerceAtLeast(0f)
+            val s = u * 0.17f * grow
+            if (s > u * 0.01f) {
+                val c0 = at(if (i == 0) -0.88f else 0.94f, if (i == 0) -0.82f else -0.54f)
+                drawPath(Path().apply {
+                    moveTo(c0.x, c0.y - s)
+                    quadraticTo(c0.x + s * 0.16f, c0.y - s * 0.16f, c0.x + s, c0.y)
+                    quadraticTo(c0.x + s * 0.16f, c0.y + s * 0.16f, c0.x, c0.y + s)
+                    quadraticTo(c0.x - s * 0.16f, c0.y + s * 0.16f, c0.x - s, c0.y)
+                    quadraticTo(c0.x - s * 0.16f, c0.y - s * 0.16f, c0.x, c0.y - s)
+                    close()
+                }, mark.copy(alpha = alpha * grow))
+            }
+        }
+    }
     if (happy || mood == MascotMood.STARTLED) {
         val pulse = 1f + sin(t * 9f) * 0.08f
         for (s in listOf(-1f, 1f)) {
