@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -35,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sign
+import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
@@ -150,6 +152,9 @@ internal class MascotState {
     // Sway angle for the stack of files perched on top of the head
     val stackSway = Animatable(0f)
 
+    // How far the flipper arms reach out of the body: up and out when glad, tucked at rest
+    val armReach = Animatable(0f)
+
     // Subtle continuous clock values
     var walkPhase by mutableFloatStateOf(0f)
     var ambientTime by mutableFloatStateOf(0f)
@@ -251,6 +256,16 @@ internal fun rememberMascotState(
                 }
             }
         }
+    }
+
+    // ---- arms reach out of the body between poses ----
+    LaunchedEffect(mood) {
+        val target = when (mood) {
+            MascotMood.HAPPY, MascotMood.LINKING -> 0.9f
+            MascotMood.RECEIVING, MascotMood.STARTLED -> 0.6f
+            else -> 0f
+        }
+        state.armReach.animateTo(target, spring(dampingRatio = 0.5f, stiffness = 200f))
     }
 
     // ---- natural randomized blinking ----
@@ -644,25 +659,42 @@ internal fun DrawScope.drawEmberMascot(
     }
 
     rotate(state.tilt.value * 0.6f + speed * 8f + sin(t * 2.6f) * 4f * weight, Offset(center.x, ground)) {
-        // Feet paddle alternately
-        nub(at(-0.42f + step * 0.12f, 0.70f - maxOf(0f, step) * 0.14f), u * 0.40f, u * 0.28f, step * 18f)
-        nub(at(0.42f - step * 0.12f, 0.70f - maxOf(0f, -step) * 0.14f), u * 0.40f, u * 0.28f, -step * 18f)
-
-        // Hands pop out to wave or catch
-        if (!loaded && !petted && (happy || mood == MascotMood.RECEIVING || mood == MascotMood.STARTLED)) {
-            val flap = sin(t * 12f) * 0.12f
-            nub(at(-1.02f, 0.08f - flap), u * 0.48f, u * 0.34f, 35f + flap * 80f)
-            nub(at(1.02f, 0.08f - flap), u * 0.48f, u * 0.34f, -35f - flap * 80f)
-        }
-
-        blob(Path().apply {
+        // Feet roll through an arc: lift and reach forward, then press flat
+        var shape = Path().apply {
             moveTo(at(0f, -0.70f).x, at(0f, -0.70f).y)
             to(0.58f, -0.70f, 1f, -0.28f, 1f, 0.18f)
             to(1f, 0.56f, 0.66f, 0.70f, 0f, 0.70f)
             to(-0.66f, 0.70f, -1f, 0.56f, -1f, 0.18f)
             to(-1f, -0.28f, -0.58f, -0.70f, 0f, -0.70f)
             close()
-        })
+        }
+        for (side in listOf(-1f, 1f)) {
+            val phase = state.walkPhase + if (side > 0f) PI.toFloat() else 0f
+            val up = if (state.walking) maxOf(0f, sin(phase)) else hop * 0.5f
+            val swing = if (state.walking) cos(phase) * 0.16f * speed.sign else 0f
+            shape += limb(
+                at(side * 0.40f, 0.48f), at(side * 0.43f + swing, 0.70f - up * 0.14f), at(side * 0.41f, 0.62f),
+                u * 0.23f, u * (0.20f - up * 0.015f),
+            )
+        }
+
+        // Arms are always there: soft flippers that trail their own motion
+        if (!loaded && !petted) {
+            val reach = state.armReach.value
+            for (side in listOf(-1f, 1f)) {
+                val beatA = if (happy) t * 12f else t * 2.4f + side
+                val amp = if (happy) 0.16f else 0.035f
+                val swing = sin(beatA) * amp - step * side * 0.10f
+                val drag = sin(beatA - 0.9f) * amp      // the middle lags the tip, so it bends
+                shape += limb(
+                    at(side * 0.76f, 0.18f),
+                    at(side * (0.98f + 0.22f * reach), 0.38f - 0.44f * reach - swing),
+                    at(side * (0.98f + 0.10f * reach), 0.25f - 0.14f * reach - drag),
+                    u * 0.27f, u * 0.21f,
+                )
+            }
+        }
+        blob(shape)
 
         // Swirl tuft, lagging behind the body's movement; flattened under files or a hand
         if (!loaded) {
@@ -722,15 +754,6 @@ internal fun DrawScope.drawEmberMascot(
             curve(m + Offset(w / 2f, dip), m + Offset(w, 0f))
         }
 
-        // Hands in front: holding the stack, or tucked in while being petted
-        if (loaded) {
-            val strain = sin(t * 30f) * 0.02f * weight
-            nub(at(-0.82f, -0.52f + strain), u * 0.34f, u * 0.46f, -20f)
-            nub(at(0.82f, -0.52f - strain), u * 0.34f, u * 0.46f, 20f)
-        } else if (petted) {
-            nub(at(-0.60f, 0.40f), u * 0.30f, u * 0.40f, 30f)
-            nub(at(0.60f, 0.40f), u * 0.30f, u * 0.40f, -30f)
-        }
     }
 
     if (loaded) {
@@ -739,6 +762,25 @@ internal fun DrawScope.drawEmberMascot(
             weightLevel = weight, darkTheme = darkTheme, inkColor = inkColor,
             accentColor = accentColor, baseTilt = state.tilt.value + sin(t * 2.6f) * 4f * weight,
         )
+    }
+
+    // Arms that cross in front: hugging the stack up, or folded in while being petted
+    if (loaded || petted) {
+        for (side in listOf(-1f, 1f)) {
+            val strain = sin(t * 28f + side) * 0.015f * weight + sin(t * 3f + side) * 0.012f
+            val arm = if (loaded) {
+                limb(at(side * 0.82f, 0.10f), at(side * 0.80f, -0.66f + strain), at(side * 1.22f, -0.30f), u * 0.22f, u * 0.22f)
+            } else {
+                limb(at(side * 0.86f, 0.16f), at(side * 0.50f, 0.42f + strain * 2f), at(side * 0.82f, 0.46f), u * 0.21f, u * 0.19f)
+            }
+            drawPath(
+                arm,
+                Brush.linearGradient(
+                    listOf(c.copy(alpha = 0f), lerp(c, light, 0.5f).copy(alpha = alpha), light.copy(alpha = alpha)),
+                    at(side * 0.86f, 0.16f), if (loaded) at(side * 0.80f, -0.70f) else at(side * 0.45f, 0.45f),
+                ),
+            )
+        }
     }
 
     // Little effects around the head
@@ -781,12 +823,43 @@ internal fun DrawScope.drawEmberMascot(
         val skin = Color(0xFFFFC3A0)
         val tip = at(0.05f + rub, -0.95f)
         val wrist = at(1.55f + rub, -1.35f)
-        drawLine(
-            Brush.linearGradient(listOf(skin.copy(alpha = alpha), Color.Transparent), tip, wrist),
-            tip, wrist, u * 0.34f, StrokeCap.Round,
-        )
-        drawLine(skin.copy(alpha = alpha), at(0.45f + rub, -1.02f), at(0.22f + rub, -0.78f), u * 0.18f, StrokeCap.Round)
+        val hand = limb(wrist, tip, at(0.85f + rub, -1.38f), u * 0.24f, u * 0.14f) +
+            limb(at(0.55f + rub, -1.14f), at(0.24f + rub, -0.82f), at(0.46f + rub, -0.90f), u * 0.14f, u * 0.10f)
+        drawPath(hand, Brush.linearGradient(listOf(skin.copy(alpha = alpha), skin.copy(alpha = alpha * 0.9f), Color.Transparent), tip, wrist))
     }
+}
+
+private operator fun Path.plus(other: Path) = Path().also { it.op(this, other, PathOperation.Union) }
+
+/**
+ * A curved, tapered limb: wide where it grows out of the body (so the joint flares smoothly), round at the tip.
+ */
+private fun limb(root: Offset, tip: Offset, bend: Offset, rootR: Float, tipR: Float): Path {
+    val n = 16
+    val spine = Array(n + 1) { i ->
+        val s = i / n.toFloat()
+        root * ((1 - s) * (1 - s)) + bend * (2 * s * (1 - s)) + tip * (s * s)
+    }
+    val normal = Array(n + 1) { i ->
+        val d = spine[minOf(n, i + 1)] - spine[maxOf(0, i - 1)]
+        val len = maxOf(0.001f, d.getDistance())
+        Offset(-d.y / len, d.x / len)
+    }
+    fun radius(i: Int) = tipR + (rootR - tipR) * (1f - i / n.toFloat()).pow(2)
+    val path = Path()
+    val start = spine[0] + normal[0] * radius(0)
+    path.moveTo(start.x, start.y)
+    for (i in 1..n) (spine[i] + normal[i] * radius(i)).let { path.lineTo(it.x, it.y) }
+    // round tip
+    val end = normal[n]
+    val ahead = Offset(end.y, -end.x)
+    for (k in 1..12) {
+        val a = k / 12f * PI.toFloat()
+        (spine[n] + (end * cos(a) + ahead * sin(a)) * tipR).let { path.lineTo(it.x, it.y) }
+    }
+    for (i in n - 1 downTo 0) (spine[i] - normal[i] * radius(i)).let { path.lineTo(it.x, it.y) }
+    path.close()
+    return path
 }
 
 private fun DrawScope.drawStackedFiles(
