@@ -2,7 +2,6 @@ package com.ember.app.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -35,9 +34,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.exp
+import kotlin.math.sign
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
@@ -153,9 +150,6 @@ internal class MascotState {
     // Sway angle for the stack of files perched on top of the head
     val stackSway = Animatable(0f)
 
-    // Right arm direction in radians (0 = sideways, negative = raised); left mirrors it
-    val armAngle = Animatable(0.4f)
-
     // Subtle continuous clock values
     var walkPhase by mutableFloatStateOf(0f)
     var ambientTime by mutableFloatStateOf(0f)
@@ -257,18 +251,6 @@ internal fun rememberMascotState(
                 }
             }
         }
-    }
-
-    // ---- arms glide between poses ----
-    LaunchedEffect(mood, files.isEmpty()) {
-        val target = when {
-            files.isNotEmpty() -> -0.65f
-            mood == MascotMood.HAPPY || mood == MascotMood.LINKING -> -0.6f
-            mood == MascotMood.RECEIVING -> -0.1f
-            mood == MascotMood.SAD || mood == MascotMood.SLEEPY -> 0.65f
-            else -> 0.4f
-        }
-        state.armAngle.animateTo(target, spring(dampingRatio = 0.45f, stiffness = 220f))
     }
 
     // ---- natural randomized blinking ----
@@ -539,11 +521,7 @@ internal fun rememberMascotState(
     return state
 }
 
-/**
- * Draws the living Ember mascot: soft luminous jelly body with subtle organic wobble,
- * arms, feet and flame tuft in one outline, expressive animated face (eyes, blinking, blush, mouth, sweat drop),
- * and the stacked animated files balanced on top of its head in Send mode.
- */
+/** Glossy ember blob: dome body, swirl tuft, glowing face, nub hands and feet, mood effects. */
 internal fun DrawScope.drawEmberMascot(
     c: Color,
     anchor: Offset,
@@ -560,326 +538,254 @@ internal fun DrawScope.drawEmberMascot(
     if (r <= 2f || alpha <= 0.01f) return
 
     val t = state.ambientTime
-    val roamPx = Offset(state.roamX.value.dp.toPx(), state.roamY.value.dp.toPx())
-    val hopPx = state.hopY.value.dp.toPx()
-
-    // Heavy stack causes a gentle continuous trembling/sway
-    val weightLevel = when (mood) {
-        MascotMood.OVERLOADED -> 1.0f
-        MascotMood.STRUGGLING -> 0.58f
+    val tau = 2f * PI.toFloat()
+    val u = r * 0.56f // half body width
+    val happy = mood == MascotMood.HAPPY || mood == MascotMood.LINKING
+    val petted = mood == MascotMood.PETTED
+    val droopy = mood == MascotMood.SAD || mood == MascotMood.SLEEPY
+    val loaded = files.isNotEmpty()
+    val weight = when (mood) {
+        MascotMood.OVERLOADED -> 1f
+        MascotMood.STRUGGLING -> 0.6f
         MascotMood.BALANCING -> 0.25f
         else -> 0f
     }
-    val trembleX = if (weightLevel > 0f) sin(t * 24f) * (1.2f.dp.toPx() * weightLevel) else 0f
-    val weightSquash = when (mood) {
-        MascotMood.OVERLOADED -> 0.16f
-        MascotMood.STRUGGLING -> 0.09f
-        MascotMood.BALANCING -> 0.04f
-        MascotMood.SAD -> 0.10f
+
+    // Motion: waddle, double hop, breathing, squash and stretch
+    val speed = if (state.walking) (state.roamX.velocity / 30f).coerceIn(-1f, 1f) else 0f
+    val step = if (state.walking) sin(state.walkPhase) else 0f
+    val beat = t % 4f
+    val hop = when {
+        happy -> abs(sin(t * 7f))
+        (mood == MascotMood.IDLE || mood == MascotMood.CURIOUS) && beat < 0.7f -> abs(sin(beat / 0.35f * PI.toFloat()))
         else -> 0f
     }
-    val jiggleOsc = sin(t * 20f) * state.jiggle.value * 0.10f
-    val breathSquash = (breath - 0.5f) * 0.055f
-    val totalSquash = (state.squash.value + weightSquash + jiggleOsc + breathSquash).coerceIn(-0.28f, 0.42f)
+    val lift = hop * u * 0.16f + abs(step) * u * 0.06f - state.hopY.value.dp.toPx()
+    val squash = (state.squash.value + weight * 0.12f + (breath - 0.5f) * 0.06f +
+        sin(t * 20f) * state.jiggle.value * 0.1f + (if (happy) (0.5f - hop) * 0.12f else 0f) +
+        (if (droopy) 0.1f else 0f)).coerceIn(-0.25f, 0.4f)
+    val rx = u * (1f + squash * 0.5f)
+    val ry = u * (1f - squash * 0.5f)
+    val ground = anchor.y + state.roamY.value.dp.toPx() + u * 0.82f
+    val center = Offset(
+        anchor.x + state.roamX.value.dp.toPx() + sin(t * 24f) * weight * 1.2f.dp.toPx(),
+        ground - ry * 0.82f - lift,
+    )
+    fun at(x: Float, y: Float) = center + Offset(x * rx, y * ry)
+    fun Path.to(x1: Float, y1: Float, x2: Float, y2: Float, x: Float, y: Float) {
+        val a = at(x1, y1); val b = at(x2, y2); val e = at(x, y)
+        cubicTo(a.x, a.y, b.x, b.y, e.x, e.y)
+    }
 
-    // Small walking bob when roaming
-    val walkBob = if (state.walking) -abs(sin(state.walkPhase)) * 3.5f.dp.toPx() else 0f
-    // Little double bounce every 4s while content and empty-handed
-    val beat = t % 4f
-    val bounce = if ((mood == MascotMood.IDLE || mood == MascotMood.CURIOUS || mood == MascotMood.RECEIVING) && beat < 0.7f) {
-        abs(sin(beat / 0.35f * PI.toFloat()))
-    } else 0f
-    val center = anchor + roamPx + Offset(trembleX, hopPx + walkBob - bounce * 6.dp.toPx())
+    val warm = if (c.blue > c.red) Color(0xFFD8F6FF) else Color(0xFFFFD45A)
+    val light = lerp(c, warm, 0.35f)
+    val deep = lerp(c, Color(0xFF3A0818), 0.28f)
+    val glow = lerp(c, warm, 0.85f).copy(alpha = alpha)
 
-    // Core jelly dimensions (kept harmonious with Ember's classic orb proportions)
-    val baseRadius = r * 0.46f
-    val rx = baseRadius * (1f + totalSquash * 0.55f)
-    val ry = baseRadius * (1f - totalSquash * 0.48f)
-
-    // 1. Soft atmospheric outer glow (preserves Ember's signature halo on black/white paper)
+    // Halo and floor light
     drawCircle(
         Brush.radialGradient(
-            listOf(
-                c.copy(alpha = alpha * (0.40f + 0.16f * breath)),
-                c.copy(alpha = alpha * 0.11f),
-                Color.Transparent,
-            ),
-            center = center,
-            radius = r * 1.85f,
+            listOf(c.copy(alpha = alpha * (0.30f + 0.1f * breath)), Color.Transparent),
+            center = center, radius = u * 2.3f,
         ),
-        radius = r * 1.85f,
-        center = center,
+        u * 2.3f, center,
     )
-
-    // 2. Delicate breathing hairline ring (signature Still/Ember motif)
-    drawCircle(
-        c.copy(alpha = alpha * (0.24f - 0.12f * breath)),
-        radius = baseRadius * (1.42f + 0.18f * breath),
-        center = center,
-        style = Stroke(width = 1.dp.toPx()),
-    )
-
-    val stackTilt = state.tilt.value +
-        (if (weightLevel > 0f) sin(t * 2.6f) * 4.2f * weightLevel else 0f) +
-        state.stackSway.value * 6f
-
-    // 3. Tiny ground shadow beneath its feet so it feels grounded in its space
-    val shadowY = anchor.y + roamPx.y + baseRadius * 1.18f
-    val liftFactor = ((-hopPx - walkBob + bounce * 6.dp.toPx()) / (28.dp.toPx())).coerceIn(0f, 0.5f)
+    val pool = u * (1.3f - hop * 0.2f)
     drawOval(
-        color = (if (darkTheme) Color.Black else inkColor).copy(alpha = alpha * (0.20f - liftFactor * 0.14f)),
-        topLeft = Offset(center.x - rx * (0.72f - liftFactor * 0.3f), shadowY - 3.dp.toPx()),
-        size = Size(rx * (1.44f - liftFactor * 0.6f), 6.dp.toPx()),
+        Brush.radialGradient(
+            listOf(c.copy(alpha = alpha * 0.55f), Color.Transparent),
+            center = Offset(center.x, ground), radius = pool,
+        ),
+        topLeft = Offset(center.x - pool, ground - pool * 0.16f),
+        size = Size(pool * 2f, pool * 0.32f),
     )
 
-    rotate(degrees = stackTilt * 0.55f, pivot = center) {
-        // 4. One seamless body: arms, feet and flame tuft are swells in a single outline
-        val wave = if (mood == MascotMood.HAPPY || mood == MascotMood.LINKING) sin(t * 14f) * 0.25f
-            else sin(t * 2.4f) * 0.08f
-        val shake = sin(t * 30f) * 0.06f * weightLevel
-        val bodyPath = buildBodyPath(
-            center = center,
-            rx = rx,
-            ry = ry,
-            time = t,
-            wobbleAmp = 0.010f + state.jiggle.value * 0.05f + weightLevel * 0.012f,
-            rightArm = state.armAngle.value + wave + shake,
-            leftArm = state.armAngle.value - wave - shake,
-            step = if (state.walking) sin(state.walkPhase) else 0f,
-            // tuft tucks away under a file stack and droops when sad
-            tuft = when {
-                files.isNotEmpty() -> 0f
-                mood == MascotMood.SAD || mood == MascotMood.SLEEPY -> 0.16f
-                else -> 0.30f + sin(t * 7f) * 0.03f + bounce * 0.08f
-            },
-            tuftLean = sin(t * 3.1f) * 0.14f - state.tilt.value * 0.02f,
-        )
-
-        val bodyBrush = Brush.radialGradient(
-            colorStops = arrayOf(
-                0.0f to lerp(c, Color.White, 0.62f).copy(alpha = alpha),
-                0.45f to c.copy(alpha = alpha * 0.96f),
-                0.88f to lerp(c, Color.Black, 0.16f).copy(alpha = alpha * 0.94f),
-                1.0f to lerp(c, Color.Black, 0.28f).copy(alpha = alpha * 0.85f),
+    // Soft lit nub for feet and hands
+    fun nub(p: Offset, w: Float, h: Float, deg: Float) = rotate(deg, p) {
+        val tl = p - Offset(w / 2f, h / 2f)
+        drawOval(
+            Brush.verticalGradient(
+                listOf(deep.copy(alpha = alpha), light.copy(alpha = alpha)),
+                startY = tl.y, endY = tl.y + h,
             ),
-            center = center + Offset(-rx * 0.28f, -ry * 0.34f),
-            radius = maxOf(rx, ry) * 1.48f,
+            tl, Size(w, h),
         )
-        drawPath(bodyPath, brush = bodyBrush)
-
-        // Semi-3D: shaded underside, bounce light, pale belly
-        clipPath(bodyPath) {
-            drawRect(
-                Brush.verticalGradient(
-                    listOf(Color.Transparent, lerp(c, Color.Black, 0.45f).copy(alpha = alpha * 0.45f)),
-                    startY = center.y,
-                    endY = center.y + ry * 1.15f,
-                ),
-                topLeft = center - Offset(rx * 2f, ry * 2f),
-                size = Size(rx * 4f, ry * 4f),
-            )
-            val belly = center + Offset(0f, ry * 0.62f)
-            drawCircle(
-                Brush.radialGradient(
-                    listOf(Color.White.copy(alpha = alpha * 0.34f), Color.Transparent),
-                    center = belly,
-                    radius = rx * 0.7f,
-                ),
-                radius = rx * 0.7f,
-                center = belly,
-            )
-        }
-
-        // Subtle rim glow highlight on top-left to give it glossy jelly tangibility
+        drawOval(light.copy(alpha = alpha * 0.45f), tl, Size(w, h), style = Stroke(u * 0.035f))
+    }
+    // A glossy shape: gradient core plus an inner rim of light
+    fun blob(path: Path) {
+        drawPath(path, c.copy(alpha = alpha * 0.18f), style = Stroke(u * 0.12f, join = StrokeJoin.Round))
         drawPath(
-            bodyPath,
-            color = Color.White.copy(alpha = alpha * 0.22f),
-            style = Stroke(width = 1.2f.dp.toPx()),
+            path,
+            Brush.radialGradient(
+                0f to deep.copy(alpha = alpha),
+                0.45f to lerp(deep, c, 0.6f).copy(alpha = alpha),
+                1f to light.copy(alpha = alpha),
+                center = at(0f, -0.3f), radius = u * 1.25f,
+            ),
         )
-        drawOval(
-            color = Color.White.copy(alpha = alpha * 0.34f),
-            topLeft = center + Offset(-rx * 0.56f, -ry * 0.68f),
-            size = Size(rx * 0.38f, ry * 0.19f),
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = alpha * 0.28f),
-            radius = rx * 0.07f,
-            center = center + Offset(-rx * 0.22f, -ry * 0.72f),
-        )
-
-        // 7. Expressive animated face
-        val gazeShift = Offset(state.lookX.value * rx * 0.18f, state.lookY.value * ry * 0.13f)
-        val faceCenter = center + gazeShift + Offset(0f, ry * (if (mood == MascotMood.SAD) 0.22f else 0.12f))
-        val eyeColor = lerp(inkColor, Color(0xFF1A1412), if (darkTheme) 0.15f else 0.85f).copy(alpha = alpha * 0.88f)
-        val cheekColor = Color(0xFFFF6E7A).copy(alpha = alpha * (0.28f + 0.36f * state.blush.value + if (mood == MascotMood.OVERLOADED) 0.22f else 0f))
-
-        val eyeSpacing = rx * 0.38f
-        val eyeBaseR = (rx * 0.135f).coerceAtLeast(3.dp.toPx())
-        val leftEye = faceCenter + Offset(-eyeSpacing, -ry * 0.06f)
-        val rightEye = faceCenter + Offset(eyeSpacing, -ry * 0.06f)
-
-        // Blush cheeks
-        drawOval(
-            color = cheekColor,
-            topLeft = leftEye + Offset(-eyeBaseR * 2.1f, eyeBaseR * 1.15f),
-            size = Size(eyeBaseR * 2.2f, eyeBaseR * 1.2f),
-        )
-        drawOval(
-            color = cheekColor,
-            topLeft = rightEye + Offset(-eyeBaseR * 0.1f, eyeBaseR * 1.15f),
-            size = Size(eyeBaseR * 2.2f, eyeBaseR * 1.2f),
-        )
-
-        val strokeW = (rx * 0.062f).coerceAtLeast(1.6f.dp.toPx())
-        val blinkClosed = state.blink.value > 0.65f
-
-        when {
-            mood == MascotMood.HAPPY || mood == MascotMood.PETTED -> {
-                // Cozy joyful arcs ^ ^
-                drawArcEye(leftEye, eyeBaseR * 1.35f, strokeW, eyeColor, up = mood == MascotMood.HAPPY)
-                drawArcEye(rightEye, eyeBaseR * 1.35f, strokeW, eyeColor, up = mood == MascotMood.HAPPY)
+        clipPath(path) {
+            listOf(0.30f to 0.10f, 0.17f to 0.16f, 0.07f to 0.35f).forEach { (w, a) ->
+                drawPath(path, light.copy(alpha = alpha * a), style = Stroke(u * w))
             }
-            mood == MascotMood.OVERLOADED -> {
-                // Cute straining > < eyes!
-                drawChevronEye(leftEye, eyeBaseR * 1.35f, strokeW, eyeColor, pointRight = true)
-                drawChevronEye(rightEye, eyeBaseR * 1.35f, strokeW, eyeColor, pointRight = false)
-            }
-            mood == MascotMood.STARTLED -> {
-                // Surprised wide eyes with tiny sparkle
-                drawCircle(eyeColor, eyeBaseR * 1.35f, leftEye)
-                drawCircle(eyeColor, eyeBaseR * 1.35f, rightEye)
-                drawCircle(Color.White.copy(alpha = alpha * 0.85f), eyeBaseR * 0.45f, leftEye + Offset(-eyeBaseR * 0.35f, -eyeBaseR * 0.35f))
-                drawCircle(Color.White.copy(alpha = alpha * 0.85f), eyeBaseR * 0.45f, rightEye + Offset(-eyeBaseR * 0.35f, -eyeBaseR * 0.35f))
-            }
-            mood == MascotMood.SLEEPY || blinkClosed -> {
-                // Soft closed sleepy lines
-                drawLine(eyeColor, leftEye + Offset(-eyeBaseR * 1.15f, 0f), leftEye + Offset(eyeBaseR * 1.15f, 0f), strokeW, StrokeCap.Round)
-                drawLine(eyeColor, rightEye + Offset(-eyeBaseR * 1.15f, 0f), rightEye + Offset(eyeBaseR * 1.15f, 0f), strokeW, StrokeCap.Round)
-            }
-            else -> {
-                // Classic friendly dot eyes with a bright tiny highlight
-                val eyeScaleY = if (mood == MascotMood.STRUGGLING) 0.88f else 1.12f
-                drawOval(
-                    eyeColor,
-                    topLeft = leftEye - Offset(eyeBaseR * 0.92f, eyeBaseR * eyeScaleY),
-                    size = Size(eyeBaseR * 1.84f, eyeBaseR * 2f * eyeScaleY),
-                )
-                drawOval(
-                    eyeColor,
-                    topLeft = rightEye - Offset(eyeBaseR * 0.92f, eyeBaseR * eyeScaleY),
-                    size = Size(eyeBaseR * 1.84f, eyeBaseR * 2f * eyeScaleY),
-                )
-                // Second small sparkle for glossy eyes
-                drawCircle(Color.White.copy(alpha = alpha * 0.6f), eyeBaseR * 0.18f, leftEye + Offset(eyeBaseR * 0.3f, eyeBaseR * 0.45f))
-                drawCircle(Color.White.copy(alpha = alpha * 0.6f), eyeBaseR * 0.18f, rightEye + Offset(eyeBaseR * 0.3f, eyeBaseR * 0.45f))
-                // Tiny life catchlight dots
-                drawCircle(Color.White.copy(alpha = alpha * 0.82f), eyeBaseR * 0.42f, leftEye + Offset(-eyeBaseR * 0.28f, -eyeBaseR * 0.38f))
-                drawCircle(Color.White.copy(alpha = alpha * 0.82f), eyeBaseR * 0.42f, rightEye + Offset(-eyeBaseR * 0.28f, -eyeBaseR * 0.38f))
-
-                // Little determined brows when struggling with 3 files
-                if (mood == MascotMood.STRUGGLING) {
-                    drawLine(
-                        eyeColor,
-                        leftEye + Offset(-eyeBaseR * 1.2f, -eyeBaseR * 2.1f),
-                        leftEye + Offset(eyeBaseR * 0.9f, -eyeBaseR * 1.4f),
-                        strokeW * 0.85f,
-                        StrokeCap.Round,
-                    )
-                    drawLine(
-                        eyeColor,
-                        rightEye + Offset(eyeBaseR * 1.2f, -eyeBaseR * 2.1f),
-                        rightEye + Offset(-eyeBaseR * 0.9f, -eyeBaseR * 1.4f),
-                        strokeW * 0.85f,
-                        StrokeCap.Round,
-                    )
-                }
-            }
-        }
-
-        // Mouth
-        val mouthCenter = faceCenter + Offset(0f, ry * 0.17f)
-        val mouthW = rx * 0.16f
-        when (mood) {
-            MascotMood.HAPPY -> {
-                val p = Path().apply {
-                    moveTo(mouthCenter.x - mouthW, mouthCenter.y - strokeW * 0.4f)
-                    quadraticTo(mouthCenter.x, mouthCenter.y + mouthW * 1.1f, mouthCenter.x + mouthW, mouthCenter.y - strokeW * 0.4f)
-                }
-                drawPath(p, eyeColor, style = Stroke(strokeW * 0.92f, cap = StrokeCap.Round))
-            }
-            MascotMood.STARTLED -> {
-                drawOval(
-                    eyeColor,
-                    topLeft = mouthCenter - Offset(mouthW * 0.42f, mouthW * 0.48f),
-                    size = Size(mouthW * 0.84f, mouthW * 0.96f),
-                )
-            }
-            MascotMood.STRUGGLING, MascotMood.OVERLOADED -> {
-                // Tiny wavy effort mouth ~
-                val waveH = mouthW * (if (mood == MascotMood.OVERLOADED) 0.52f else 0.32f)
-                val p = Path().apply {
-                    moveTo(mouthCenter.x - mouthW * 0.95f, mouthCenter.y)
-                    cubicTo(
-                        mouthCenter.x - mouthW * 0.35f, mouthCenter.y - waveH,
-                        mouthCenter.x + mouthW * 0.35f, mouthCenter.y + waveH,
-                        mouthCenter.x + mouthW * 0.95f, mouthCenter.y,
-                    )
-                }
-                drawPath(p, eyeColor, style = Stroke(strokeW * 0.9f, cap = StrokeCap.Round))
-            }
-            MascotMood.SAD -> {
-                val p = Path().apply {
-                    moveTo(mouthCenter.x - mouthW * 0.8f, mouthCenter.y + mouthW * 0.35f)
-                    quadraticTo(mouthCenter.x, mouthCenter.y - mouthW * 0.45f, mouthCenter.x + mouthW * 0.8f, mouthCenter.y + mouthW * 0.35f)
-                }
-                drawPath(p, eyeColor, style = Stroke(strokeW * 0.9f, cap = StrokeCap.Round))
-            }
-            MascotMood.SLEEPY -> {
-                drawCircle(eyeColor.copy(alpha = eyeColor.alpha * 0.7f), strokeW * 0.8f, mouthCenter)
-            }
-            else -> {
-                // Kitten "w" smile
-                val drop = if (mood == MascotMood.PETTED || mood == MascotMood.RECEIVING || mood == MascotMood.CARRYING) 0.85f else 0.6f
-                val p = Path().apply {
-                    moveTo(mouthCenter.x - mouthW * 0.8f, mouthCenter.y)
-                    quadraticTo(mouthCenter.x - mouthW * 0.4f, mouthCenter.y + mouthW * drop, mouthCenter.x, mouthCenter.y)
-                    quadraticTo(mouthCenter.x + mouthW * 0.4f, mouthCenter.y + mouthW * drop, mouthCenter.x + mouthW * 0.8f, mouthCenter.y)
-                }
-                drawPath(p, eyeColor, style = Stroke(strokeW * 0.8f, cap = StrokeCap.Round))
-            }
-        }
-
-        // 8. Animated sweat drop when carrying 3+ files!
-        if (mood == MascotMood.STRUGGLING || mood == MascotMood.OVERLOADED) {
-            val sp = state.sweatProgress
-            val dropX = center.x + rx * 0.78f
-            val dropY = center.y - ry * 0.56f + sp * (ry * 0.58f)
-            val dropA = (1f - sp).coerceIn(0f, 1f) * alpha * 0.82f
-            val dropR = (rx * (if (mood == MascotMood.OVERLOADED) 0.14f else 0.10f))
-            val dropPath = Path().apply {
-                moveTo(dropX, dropY - dropR * 1.4f)
-                quadraticTo(dropX + dropR * 1.1f, dropY + dropR * 0.3f, dropX, dropY + dropR * 0.9f)
-                quadraticTo(dropX - dropR * 1.1f, dropY + dropR * 0.3f, dropX, dropY - dropR * 1.4f)
-                close()
-            }
-            drawPath(dropPath, Color(0xFF8CD5FF).copy(alpha = dropA))
         }
     }
 
-    // 9. Animated stacked files balanced right on top of Ember's head!
-    if (files.isNotEmpty()) {
+    // Motion lines trail behind while running
+    if (abs(speed) > 0.25f) {
+        for (i in 0..2) {
+            val x = -speed.sign * (1.25f + ((t * 3f + i * 0.33f) % 1f) * 0.4f)
+            drawLine(
+                light.copy(alpha = alpha * abs(speed) * 0.8f),
+                at(x, 0.05f + i * 0.24f), at(x - speed.sign * 0.28f, 0.05f + i * 0.24f),
+                u * 0.05f, StrokeCap.Round,
+            )
+        }
+    }
+
+    rotate(state.tilt.value * 0.6f + speed * 8f + sin(t * 2.6f) * 4f * weight, Offset(center.x, ground)) {
+        // Feet paddle alternately
+        nub(at(-0.42f + step * 0.12f, 0.70f - maxOf(0f, step) * 0.14f), u * 0.40f, u * 0.28f, step * 18f)
+        nub(at(0.42f - step * 0.12f, 0.70f - maxOf(0f, -step) * 0.14f), u * 0.40f, u * 0.28f, -step * 18f)
+
+        // Hands pop out to wave or catch
+        if (!loaded && !petted && (happy || mood == MascotMood.RECEIVING || mood == MascotMood.STARTLED)) {
+            val flap = sin(t * 12f) * 0.12f
+            nub(at(-1.02f, 0.08f - flap), u * 0.48f, u * 0.34f, 35f + flap * 80f)
+            nub(at(1.02f, 0.08f - flap), u * 0.48f, u * 0.34f, -35f - flap * 80f)
+        }
+
+        blob(Path().apply {
+            moveTo(at(0f, -0.70f).x, at(0f, -0.70f).y)
+            to(0.58f, -0.70f, 1f, -0.28f, 1f, 0.18f)
+            to(1f, 0.56f, 0.66f, 0.70f, 0f, 0.70f)
+            to(-0.66f, 0.70f, -1f, 0.56f, -1f, 0.18f)
+            to(-1f, -0.28f, -0.58f, -0.70f, 0f, -0.70f)
+            close()
+        })
+
+        // Swirl tuft, lagging behind the body's movement; flattened under files or a hand
+        if (!loaded) {
+            val sway = sin(t * 2.8f) * 5f - speed * 12f + sin(t * 16f) * state.jiggle.value * 14f +
+                state.stackSway.value * 8f + if (droopy) 24f else 0f
+            rotate(sway, at(0.2f, -0.66f)) {
+                blob(Path().apply {
+                    moveTo(at(-0.27f, -0.68f).x, at(-0.27f, -0.68f).y)
+                    to(-0.36f, -0.86f, -0.24f, -1.04f, -0.06f, -1.13f)
+                    to(0.07f, -1.21f, 0.24f, -1.22f, 0.23f, -1.13f)
+                    to(0.22f, -1.08f, 0.17f, -1.07f, 0.20f, -1.00f)
+                    to(0.25f, -0.88f, 0.46f, -0.90f, 0.62f, -0.76f)
+                    to(0.75f, -0.64f, 0.77f, -0.48f, 0.72f, -0.36f)
+                    to(0.45f, -0.55f, 0.10f, -0.68f, -0.27f, -0.68f)
+                    close()
+                })
+            }
+        }
+
+        // Face turns toward the gaze and running direction
+        val fx = state.lookX.value * 0.14f + speed * 0.16f
+        val fy = 0.14f + state.lookY.value * 0.1f + if (droopy) 0.08f else 0f
+        val pen = Stroke(u * 0.065f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun line(build: Path.() -> Unit) = drawPath(Path().apply(build), glow, style = pen)
+        fun Path.move(p: Offset) = moveTo(p.x, p.y)
+        fun Path.dash(p: Offset) = lineTo(p.x, p.y)
+        fun Path.curve(q: Offset, p: Offset) = quadraticTo(q.x, q.y, p.x, p.y)
+
+        for (side in listOf(-1f, 1f)) {
+            val x = fx + side * 0.37f
+            val eye = at(x, fy)
+            val e = u * 0.11f
+            drawCircle(Brush.radialGradient(listOf(glow.copy(alpha = alpha * 0.35f), Color.Transparent), eye, e * 2.4f), e * 2.4f, eye)
+            when {
+                mood == MascotMood.OVERLOADED || mood == MascotMood.STRUGGLING -> line {
+                    move(eye + Offset(side * e, -e)); dash(eye + Offset(-side * e * 0.7f, 0f)); dash(eye + Offset(side * e, e))
+                }
+                happy || petted -> line {
+                    move(eye + Offset(-e * 1.2f, e * 0.5f)); curve(eye + Offset(0f, -e * 1.4f), eye + Offset(e * 1.2f, e * 0.5f))
+                }
+                mood == MascotMood.SLEEPY -> line { move(eye + Offset(-e, 0f)); curve(eye + Offset(0f, e), eye + Offset(e, 0f)) }
+                else -> {
+                    val wide = if (mood == MascotMood.STARTLED) 1.25f else 1f
+                    val h = e * 2.7f * wide * (1f - state.blink.value * 0.9f)
+                    drawOval(glow, eye - Offset(e * 0.8f * wide, h / 2f), Size(e * 1.6f * wide, h))
+                }
+            }
+        }
+
+        // "w" mouth
+        val m = at(fx, fy + 0.07f)
+        val w = u * 0.14f
+        val dip = if (mood == MascotMood.SAD) -w * 0.6f else w * 0.8f
+        line {
+            move(m + Offset(-w, 0f))
+            curve(m + Offset(-w / 2f, dip), m)
+            curve(m + Offset(w / 2f, dip), m + Offset(w, 0f))
+        }
+
+        // Hands in front: holding the stack, or tucked in while being petted
+        if (loaded) {
+            val strain = sin(t * 30f) * 0.02f * weight
+            nub(at(-0.82f, -0.52f + strain), u * 0.34f, u * 0.46f, -20f)
+            nub(at(0.82f, -0.52f - strain), u * 0.34f, u * 0.46f, 20f)
+        } else if (petted) {
+            nub(at(-0.60f, 0.40f), u * 0.30f, u * 0.40f, 30f)
+            nub(at(0.60f, 0.40f), u * 0.30f, u * 0.40f, -30f)
+        }
+    }
+
+    if (loaded) {
         drawStackedFiles(
-            headTop = center + Offset(0f, -ry * 0.92f),
-            bodyRx = rx,
-            files = files,
-            state = state,
-            alpha = alpha,
-            weightLevel = weightLevel,
-            darkTheme = darkTheme,
-            inkColor = inkColor,
-            accentColor = accentColor,
-            baseTilt = stackTilt,
+            headTop = at(0f, -0.68f), bodyRx = rx, files = files, state = state, alpha = alpha,
+            weightLevel = weight, darkTheme = darkTheme, inkColor = inkColor,
+            accentColor = accentColor, baseTilt = state.tilt.value + sin(t * 2.6f) * 4f * weight,
         )
+    }
+
+    // Little effects around the head
+    val mark = light.copy(alpha = alpha)
+    if (happy || mood == MascotMood.STARTLED) {
+        val pulse = 1f + sin(t * 9f) * 0.08f
+        for (s in listOf(-1f, 1f)) {
+            drawLine(mark, at(s * 0.95f * pulse, -0.72f * pulse), at(s * 1.15f * pulse, -0.92f * pulse), u * 0.08f, StrokeCap.Round)
+            drawLine(mark, at(s * 1.08f * pulse, -0.46f * pulse), at(s * 1.32f * pulse, -0.54f * pulse), u * 0.08f, StrokeCap.Round)
+        }
+    }
+    if (weight >= 0.6f) {
+        for (i in 0..1) {
+            val p = (state.sweatProgress + i * 0.5f) % 1f
+            nub(at(1.2f + p * 0.3f + i * 0.08f, -0.6f + p * 0.5f), u * 0.11f * (1f - p), u * 0.18f * (1f - p), -40f)
+        }
+    }
+    if (mood == MascotMood.SLEEPY) {
+        for (i in 0..1) {
+            val p = (t * 0.35f + i * 0.5f) % 1f
+            val o = at(0.8f + p * 0.5f, -0.8f - p * 0.7f)
+            val z = u * (0.07f + p * 0.08f)
+            drawPath(Path().apply {
+                moveTo(o.x - z, o.y - z); lineTo(o.x + z, o.y - z); lineTo(o.x - z, o.y + z); lineTo(o.x + z, o.y + z)
+            }, mark.copy(alpha = alpha * (1f - p)), style = Stroke(u * 0.04f, cap = StrokeCap.Round))
+        }
+    }
+    if (petted) {
+        // Floating heart
+        val rise = (t * 0.8f) % 1f
+        val h = at(-0.95f, -0.75f - rise * 0.35f)
+        val s = u * 0.18f
+        drawPath(Path().apply {
+            moveTo(h.x, h.y + s)
+            cubicTo(h.x - s * 2f, h.y - s * 0.3f, h.x - s * 0.7f, h.y - s * 1.5f, h.x, h.y - s * 0.4f)
+            cubicTo(h.x + s * 0.7f, h.y - s * 1.5f, h.x + s * 2f, h.y - s * 0.3f, h.x, h.y + s)
+        }, mark.copy(alpha = alpha * (1f - rise * 0.7f)))
+        // Stroking hand: an arm from the upper right with a thumb
+        val rub = sin(t * 9f) * 0.12f
+        val skin = Color(0xFFFFC3A0)
+        val tip = at(0.05f + rub, -0.95f)
+        val wrist = at(1.55f + rub, -1.35f)
+        drawLine(
+            Brush.linearGradient(listOf(skin.copy(alpha = alpha), Color.Transparent), tip, wrist),
+            tip, wrist, u * 0.34f, StrokeCap.Round,
+        )
+        drawLine(skin.copy(alpha = alpha), at(0.45f + rub, -1.02f), at(0.22f + rub, -0.78f), u * 0.18f, StrokeCap.Round)
     }
 }
 
@@ -901,7 +807,7 @@ private fun DrawScope.drawStackedFiles(
     val gap = cardH * 0.84f
     val t = state.ambientTime
 
-    val cardFill = if (darkTheme) Color(0xFF1E2128) else Color(0xFFFFFFFF)
+    val cardFill = Color(0xFFFFD3BF)
     val cardStroke = if (darkTheme) Color.White.copy(alpha = 0.22f * alpha) else Color.Black.copy(alpha = 0.14f * alpha)
     val shadowColor = Color.Black.copy(alpha = (if (darkTheme) 0.35f else 0.12f) * alpha)
 
@@ -966,7 +872,7 @@ private fun DrawScope.drawStackedFiles(
                 mime.startsWith("image/") -> {
                     drawCircle(accentColor.copy(alpha = cardAlpha * 0.9f), pipR * 0.65f, Offset(glyphX, glyphY - pipR * 0.2f))
                     drawLine(
-                        inkColor.copy(alpha = cardAlpha * 0.4f),
+                        Color(0xFF8A4A3A).copy(alpha = cardAlpha * 0.4f),
                         Offset(glyphX - pipR, glyphY + pipR * 0.65f),
                         Offset(glyphX + pipR, glyphY + pipR * 0.65f),
                         1.4f.dp.toPx(),
@@ -998,14 +904,14 @@ private fun DrawScope.drawStackedFiles(
             val lineEnd = tl.x + w - hPx * 0.42f
             if (lineEnd > lineStart + 6.dp.toPx()) {
                 drawLine(
-                    inkColor.copy(alpha = cardAlpha * 0.42f),
+                    Color(0xFF8A4A3A).copy(alpha = cardAlpha * 0.42f),
                     Offset(lineStart, cardCenter.y - hPx * 0.14f),
                     Offset(lineEnd, cardCenter.y - hPx * 0.14f),
                     1.4f.dp.toPx(),
                     StrokeCap.Round,
                 )
                 drawLine(
-                    inkColor.copy(alpha = cardAlpha * 0.22f),
+                    Color(0xFF8A4A3A).copy(alpha = cardAlpha * 0.22f),
                     Offset(lineStart, cardCenter.y + hPx * 0.18f),
                     Offset(lineStart + (lineEnd - lineStart) * 0.6f, cardCenter.y + hPx * 0.18f),
                     1.4f.dp.toPx(),
@@ -1014,68 +920,4 @@ private fun DrawScope.drawStackedFiles(
             }
         }
     }
-}
-
-private fun buildBodyPath(
-    center: Offset,
-    rx: Float,
-    ry: Float,
-    time: Float,
-    wobbleAmp: Float,
-    rightArm: Float,
-    leftArm: Float,
-    step: Float,
-    tuft: Float,
-    tuftLean: Float,
-): Path {
-    val pi = PI.toFloat()
-    // Smooth swell around one direction of the outline
-    fun swell(angle: Float, at: Float, width: Float): Float {
-        val d = atan2(sin(angle - at), cos(angle - at)) / width
-        return exp(-d * d)
-    }
-    val count = 72
-    val pts = Array(count) { i ->
-        val a = (i.toFloat() / count) * 2f * pi
-        val wob = 1f +
-            sin(a * 3f + time * 2.6f) * wobbleAmp +
-            cos(a * 2f - time * 1.9f) * (wobbleAmp * 0.6f) +
-            swell(a, rightArm, 0.23f) * (0.22f + 0.16f * maxOf(0f, -sin(rightArm))) +
-            swell(a, pi - leftArm, 0.23f) * (0.22f + 0.16f * maxOf(0f, -sin(leftArm))) +
-            swell(a, pi / 2f - 0.5f, 0.21f) * (0.11f + step * 0.07f) +
-            swell(a, pi / 2f + 0.5f, 0.21f) * (0.11f - step * 0.07f) +
-            swell(a, -pi / 2f + tuftLean, 0.25f) * tuft
-        Offset(center.x + cos(a) * rx * wob, center.y + sin(a) * ry * wob)
-    }
-    val path = Path()
-    path.moveTo((pts[count - 1].x + pts[0].x) * 0.5f, (pts[count - 1].y + pts[0].y) * 0.5f)
-    for (i in 0 until count) {
-        val next = pts[(i + 1) % count]
-        path.quadraticTo(pts[i].x, pts[i].y, (pts[i].x + next.x) * 0.5f, (pts[i].y + next.y) * 0.5f)
-    }
-    path.close()
-    return path
-}
-
-private fun DrawScope.drawArcEye(center: Offset, r: Float, stroke: Float, color: Color, up: Boolean) {
-    val p = Path().apply {
-        if (up) {
-            moveTo(center.x - r, center.y + r * 0.25f)
-            quadraticTo(center.x, center.y - r * 1.15f, center.x + r, center.y + r * 0.25f)
-        } else {
-            moveTo(center.x - r, center.y - r * 0.25f)
-            quadraticTo(center.x, center.y + r * 0.9f, center.x + r, center.y - r * 0.25f)
-        }
-    }
-    drawPath(p, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-}
-
-private fun DrawScope.drawChevronEye(center: Offset, r: Float, stroke: Float, color: Color, pointRight: Boolean) {
-    val dir = if (pointRight) 1f else -1f
-    val p = Path().apply {
-        moveTo(center.x - r * 0.6f * dir, center.y - r * 0.65f)
-        lineTo(center.x + r * 0.6f * dir, center.y)
-        lineTo(center.x - r * 0.6f * dir, center.y + r * 0.65f)
-    }
-    drawPath(p, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
