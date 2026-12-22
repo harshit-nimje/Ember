@@ -268,6 +268,17 @@ internal fun rememberMascotState(
         state.armReach.animateTo(target, spring(dampingRatio = 0.5f, stiffness = 200f))
     }
 
+    // ---- nodding off: one small plop, then still ----
+    LaunchedEffect(mood) {
+        if (mood != MascotMood.SLEEPY) return@LaunchedEffect
+        // The hop it may have been in the middle of is already over (SLEEPY has no hop), so this is the landing:
+        // squashed wide by the plop, a small rebound, then settled and still until it is woken.
+        state.squash.snapTo(0f)
+        state.squash.animateTo(0.26f, tween(170, easing = FastOutSlowInEasing))
+        state.squash.animateTo(-0.05f, tween(150, easing = Soft))
+        state.squash.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 260f))
+    }
+
     // ---- natural randomized blinking ----
     LaunchedEffect(mood) {
         if (mood == MascotMood.SLEEPY || mood == MascotMood.PETTED || mood == MascotMood.HAPPY) {
@@ -289,11 +300,24 @@ internal fun rememberMascotState(
     }
 
     // ---- autonomous roaming inside its fixed home zone ----
-    LaunchedEffect(phase::class, files.size, dragging, sad) {
+    LaunchedEffect(phase::class, files.size, dragging, sad, mood) {
+        // Whatever happens next, it is not walking: the flag was set before the glide, so a walk cancelled
+        // half-way used to leave it waddling on the spot.
+        state.walking = false
         if (dragging || sad || phase is Phase.Moving || phase is Phase.NeedAccess) {
-            state.walking = false
             launch { state.roamX.animateTo(0f, spring(stiffness = 220f, dampingRatio = 0.72f)) }
             launch { state.roamY.animateTo(0f, spring(stiffness = 220f, dampingRatio = 0.72f)) }
+            return@LaunchedEffect
+        }
+        // Asleep: it sits where it is and stays there, breathing, until something wakes it. Roaming used to carry
+        // on through this, because the loop asked whether a touch had put it to sleep — never whether it had
+        // nodded off on its own after twenty quiet seconds.
+        if (mood == MascotMood.SLEEPY) {
+            launch { state.roamX.animateTo(0f, tween(800, easing = Soft)) }
+            launch { state.roamY.animateTo(0f, tween(800, easing = Soft)) }
+            launch { state.tilt.animateTo(0f, tween(500, easing = Soft)) }
+            launch { state.lookX.animateTo(0f, tween(600, easing = Soft)) }
+            launch { state.lookY.animateTo(0.25f, tween(600, easing = Soft)) }
             return@LaunchedEffect
         }
         // Keep the center area respected: tighter roam when carrying a precarious stack.
@@ -312,12 +336,6 @@ internal fun rememberMascotState(
                 else -> Random.nextLong(2000L, 3800L)
             }
             delay(pause)
-            if (state.reaction == MascotMood.SLEEPY) {
-                launch { state.roamX.animateTo(0f, tween(900, easing = Soft)) }
-                launch { state.lookX.animateTo(0f, tween(700, easing = Soft)) }
-                launch { state.lookY.animateTo(0.25f, tween(700, easing = Soft)) }
-                continue
-            }
 
             val tx = (Random.nextFloat() * 2f - 1f) * maxX
             val ty = (Random.nextFloat() * 2f - 1f) * maxY
