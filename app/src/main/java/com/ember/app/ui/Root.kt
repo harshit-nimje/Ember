@@ -514,6 +514,37 @@ fun Root(vm: TapViewModel) {
             )
         }
 
+        // The ring: every phone nearby, in the colour it chose, drifting around the orb, with the name its orb
+        // goes by once there is more than one to tell apart. Tap one to link to it instead of touching it — the
+        // road for phones with no NFC, and the faster one when you can see the phone you mean. Drag from one orb
+        // through others and let go to send to all of them; while that queue is being served, the ring shows the
+        // queue itself.
+        //
+        // Composed before the orb, not after it: a pointer event goes to one sibling only — the topmost one whose
+        // bounds it falls in — so a full-screen ring drawn over the orb takes every tap on it, whatever the ring
+        // then does with them. Underneath, the orb keeps the taps inside its own square and the ring gets the rest.
+        val send = phase as? Phase.Send
+        if ((send != null && peers.isNotEmpty()) || (queue.isNotEmpty() && busy)) {
+            // The ring travels with the orb, so pulling the sheet in takes the whole room with it.
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    translationX = sheet * pageW * .42f
+                    alpha = 1f - sheet
+                }
+            ) {
+                Ring(
+                    peers = if (send != null) peers else emptyList(),
+                    queue = queue,
+                    moving = busy,
+                    orbY = drawnY,
+                    breath = breath.value,
+                    hold = OrbTarget / 2,
+                    onTap = { vm.link(it) },
+                    onFan = { vm.linkAll(it) },
+                )
+            }
+        }
+
         // The orb is the control. It has no ink of its own; this is just the target around the glow.
         Box(
             Modifier
@@ -570,33 +601,6 @@ fun Root(vm: TapViewModel) {
                     )
                 }
         )
-
-        // The ring: every phone nearby, in the colour it chose, drifting around the orb, with the name its orb
-        // goes by once there is more than one to tell apart. Tap one to link to it instead of touching it — the
-        // road for phones with no NFC, and the faster one when you can see the phone you mean. Drag from one orb
-        // through others and let go to send to all of them; while that queue is being served, the ring shows the
-        // queue itself.
-        val send = phase as? Phase.Send
-        if ((send != null && peers.isNotEmpty()) || (queue.isNotEmpty() && busy)) {
-            // The ring travels with the orb, so pulling the sheet in takes the whole room with it.
-            Box(
-                Modifier.fillMaxSize().graphicsLayer {
-                    translationX = sheet * pageW * .42f
-                    alpha = 1f - sheet
-                }
-            ) {
-                Ring(
-                    peers = if (send != null) peers else emptyList(),
-                    queue = queue,
-                    moving = busy,
-                    orbY = drawnY,
-                    breath = breath.value,
-                    hold = OrbTarget / 2,
-                    onTap = { vm.link(it) },
-                    onFan = { vm.linkAll(it) },
-                )
-            }
-        }
 
         AnimatedContent(
             targetState = phase,

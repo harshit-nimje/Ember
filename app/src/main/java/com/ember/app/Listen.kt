@@ -112,7 +112,6 @@ class ListenService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        running = true
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "listening", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Waiting for a phone to tap"
@@ -138,13 +137,13 @@ class ListenService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        running = false
         clock?.cancel()
         courier?.stop()
         courier = null
         quiet()
-        // Only hand the tap back if the tile is not still promising it.
-        if (!Arm.armed(this)) Armed.handshake = null
+        // Only hand the tap back if nobody else is promising it: not the tile, and not the page behind it, which
+        // asked this listener to stop precisely so it could advertise under the same name itself.
+        if (!Arm.armed(this) && !Armed.byApp) Armed.handshake = null
         scope.cancel()
         super.onDestroy()
     }
@@ -272,14 +271,18 @@ class ListenService : Service() {
     companion object {
         const val STOP = "com.ember.app.LISTEN_STOP"
 
-        /** Whether a listener is already up, so opening the shade does not start a second one. */
-        @Volatile private var running = false
         private const val CHANNEL = "listen"
         private const val ID = 0x1EC
 
-        /** Ask for the listener. A refusal is fine: it means the system said no, and nothing is listening. */
+        /**
+         * Ask for the listener. A refusal is fine: it means the system said no, and nothing is listening.
+         *
+         * Always asked, never skipped: a flag saying "one is already up" went stale the moment a stop was
+         * requested but not yet delivered, and a tile tapped off and straight back on then said "listening"
+         * with nothing behind it. Starting an already-listening service only repeats [onStartCommand], and
+         * [listen] ignores a second courier.
+         */
         fun begin(ctx: Context) {
-            if (running) return
             runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, ListenService::class.java)) }
         }
 
