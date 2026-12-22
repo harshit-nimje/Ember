@@ -445,17 +445,18 @@ internal fun rememberMascotState(
     }
 
     // ---- stacked file drop-in / removal physics ----
-    LaunchedEffect(files.map { it.uri }) {
-        val currentKeys = files.map { it.uri }.toSet()
+    LaunchedEffect(files.map { it.uri.toString() }) {
+        val currentKeys = files.map { it.uri.toString() }.toSet()
         // Remove stale entries
         state.cardDrops.keys.toList().forEach { k ->
             if (k !in currentKeys) state.cardDrops.remove(k)
         }
         var added = false
         files.forEachIndexed { idx, f ->
-            if (f.uri !in state.cardDrops) {
+            val key = f.uri.toString()
+            if (key !in state.cardDrops) {
                 val anim = Animatable(0f)
-                state.cardDrops[f.uri] = anim
+                state.cardDrops[key] = anim
                 added = true
                 launch {
                     delay(idx * 45L)
@@ -922,7 +923,7 @@ private fun DrawScope.drawStackedFiles(
     val shadowColor = Color.Black.copy(alpha = (if (darkTheme) 0.35f else 0.12f) * alpha)
 
     visible.forEachIndexed { idx, file ->
-        val drop = (state.cardDrops[file.uri]?.value ?: 1f).coerceIn(0f, 1.15f)
+        val drop = (state.cardDrops[file.uri.toString()]?.value ?: 1f).coerceIn(0f, 1.15f)
         val dropOffsetY = -(1f - drop.coerceAtMost(1f)) * 56.dp.toPx()
 
         // Deterministic slight offset/angle per file URI so existing cards never jump when adding another
