@@ -56,6 +56,41 @@ object Tray {
         }
     }
 
+    /** One handover to one phone, as it measured: how many bytes in how many milliseconds. */
+    class Run(val bytes: Long, val ms: Long) {
+        /** Bytes per millisecond. A run that took no time measures nothing, and ranks slowest. */
+        val rate: Double get() = if (ms <= 0L) 0.0 else bytes.toDouble() / ms
+    }
+
+    /**
+     * What each phone measured last time, keyed by the name its orb goes by (case-folded by the caller).
+     *   speeds: <name>|<bytes>|<ms>
+     */
+    fun speeds(map: Map<String, Run>): String =
+        (listOf(V) + map.map { esc(it.key) + "|" + it.value.bytes + "|" + it.value.ms }).joinToString("\n")
+
+    fun readSpeeds(text: String?): Map<String, Run> {
+        val rows = rows(text) ?: return emptyMap()
+        return rows.mapNotNull { row ->
+            val f = row.split('|')
+            if (f.size < 3) return@mapNotNull null
+            val bytes = f[1].toLongOrNull() ?: return@mapNotNull null
+            val ms = f[2].toLongOrNull() ?: return@mapNotNull null
+            unesc(f[0]) to Run(bytes, ms)
+        }.toMap()
+    }
+
+    /**
+     * Indices of [names], in the order they should be served: the fastest phone measured last time first, and a
+     * phone never measured at all after every one that has, still in the order the finger swept them.
+     *
+     * Sorting is stable, so two phones with nothing to choose between them keep their sweep order.
+     */
+    fun rank(names: List<String>, speeds: Map<String, Run>): List<Int> {
+        fun rate(i: Int): Double = speeds[names[i].trim().lowercase()]?.rate ?: -1.0
+        return names.indices.sortedWith(compareByDescending<Int> { rate(it) })
+    }
+
     /** The rows after the version line, or null for nothing worth reading. */
     private fun rows(text: String?): List<String>? {
         if (text.isNullOrBlank()) return null
