@@ -562,6 +562,28 @@ class Courier(context: Context, private val out: Out) {
             }
             return
         }
+        // The open link, and its echo: neither carries a secret, and a link picked off the ring has no handshake on
+        // the sending side, so both have to be read before the gate below. They were not, and every ring link sat
+        // out the 2.5s fallback because the echo it was sent went unread.
+        if (b.size == 1 && b[0] == Wire.OPEN.code.toByte()) {
+            when {
+                // The receiver has read the OPEN. Only now may the files go.
+                role == Role.SEND -> {
+                    main.removeCallbacks(openGo)
+                    openEcho = null
+                    startSending(from)
+                }
+                !peerOk -> {
+                    // Somebody chose this phone off their ring. No tap behind it, so nothing to prove.
+                    peerOk = true
+                    quiet()
+                    // Say it back. A sender that is waiting starts its files on this, so a slow phone can no
+                    // longer be still reading the OPEN when the first file lands.
+                    client.sendPayload(from, Payload.fromBytes(bytesOf(Wire.OPEN.code)))
+                }
+            }
+            return
+        }
         val h = hand ?: run {
             if (role == Role.RECEIVE) out.retry("Lost the tap. Try again.")
             return
@@ -586,22 +608,6 @@ class Courier(context: Context, private val out: Out) {
                     startSending(from)
                 } else {
                     out.failed("Another phone answered. Nothing was sent.")
-                }
-            }
-            Wire.OPEN -> when {
-                // The receiver has read the OPEN. Only now may the files go.
-                role == Role.SEND -> {
-                    main.removeCallbacks(openGo)
-                    openEcho = null
-                    startSending(from)
-                }
-                !peerOk -> {
-                    // Somebody chose this phone off their ring. No tap behind it, so nothing to prove.
-                    peerOk = true
-                    quiet()
-                    // Say it back. A sender that is waiting starts its files on this, so a slow phone can no
-                    // longer be still reading the OPEN when the first file lands.
-                    client.sendPayload(from, Payload.fromBytes(bytesOf(Wire.OPEN.code)))
                 }
             }
             Wire.SLOT -> if (role == Role.RECEIVE && peerOk) Slot.decode(b)?.let { slot = it }
