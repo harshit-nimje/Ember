@@ -45,6 +45,10 @@ object Settings {
     var name by mutableStateOf("")
         private set
 
+    /** How long a tap on the Quick Settings tile keeps this phone findable. See [Arm]. */
+    var armMode by mutableIntStateOf(Arm.TEN_MINUTES)
+        private set
+
     /** Android's own data saver, as the phone reports it. Kept live by a broadcast while the app is alive. */
     var phoneSaving by mutableStateOf(false)
         private set
@@ -59,6 +63,7 @@ object Settings {
         follow = p.getBoolean("follow", true)
         iphone = p.getBoolean("iphone", true)
         name = p.getString("name", "").orEmpty().take(MAX_NAME)
+        armMode = Arm.mode(application)
         phoneSaving = systemSaving(application)
         watch(application)
     }
@@ -107,6 +112,20 @@ object Settings {
     fun updateIphone(on: Boolean) {
         iphone = on
         prefs?.edit()?.putBoolean("iphone", on)?.apply()
+    }
+
+    // ---- the tile ------------------------------------------------------------------------------------
+
+    /** Ten minutes, until turned off, or one transfer. The tile reads the same value from the same prefs. */
+    fun updateArmMode(v: Int) {
+        armMode = ((v % 3) + 3) % 3
+        prefs?.edit()?.putInt("armMode", armMode)?.apply()
+    }
+
+    fun armLabel(): String = when (armMode) {
+        Arm.UNTIL_OFF -> "until turned off"
+        Arm.ONE_TRANSFER -> "one transfer"
+        else -> "10 minutes"
     }
 
     /**

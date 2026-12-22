@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.ember.app.Arm
 import com.ember.app.BuildConfig
 import com.ember.app.Feel
 import com.ember.app.Settings
@@ -216,6 +217,19 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
             }
 
             Group(4, open) {
+                Section("tile")
+                Item(
+                    "quick settings",
+                    Settings.armLabel(),
+                    note = "the tile arms this phone to receive without opening the app",
+                    onStep = { Settings.updateArmMode(Settings.armMode + it) },
+                ) {
+                    Settings.updateArmMode(Settings.armMode + 1)
+                    Feel.select(view, Settings.armMode != Arm.TEN_MINUTES)
+                }
+            }
+
+            Group(5, open) {
                 Spacer(Modifier.height(40.dp))
                 Text(
                     "close",
@@ -271,7 +285,7 @@ private fun Group(i: Int, open: Float, content: @Composable () -> Unit) {
     ) {
         Column {
             content()
-            if (i < 4) {
+            if (i < 5) {
                 Spacer(
                     Modifier
                         .fillMaxWidth()

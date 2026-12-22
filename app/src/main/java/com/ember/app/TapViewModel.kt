@@ -353,6 +353,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     private fun arm() {
+        // The tile's listener is the same job done from outside the app, and two advertisements under one name
+        // would confuse every ring in the room. Opening the app hands the job back to the view model.
+        ListenService.end(getApplication())
         val h = Armed.handshake ?: Handshake
             .withId(Settings.deviceId(getApplication()))
             .also { Armed.handshake = it }

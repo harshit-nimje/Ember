@@ -1,0 +1,262 @@
+package com.ember.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.content.ContextCompat
+import com.google.android.gms.nearby.connection.Payload
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Being findable with the app closed.
+ *
+ * The tap itself is answered over NFC by [TapService], but the file travels over Nearby, which needs a process
+ * running a [Courier] in receive mode. A Quick Settings tile is only a switch, so this is what the switch turns
+ * on: an advertisement, a link, and somewhere for the bytes to land.
+ *
+ * The tile owns one question — is this phone listening, and until when — and it is answered from prefs rather
+ * than from memory, because a tap can arrive when this process has been killed and restarted by the NFC service.
+ */
+object Arm {
+
+    /** A tap on the tile keeps this phone findable for ten minutes. */
+    const val TEN_MINUTES = 0
+
+    /** ...or until the tile is tapped again. */
+    const val UNTIL_OFF = 1
+
+    /** ...or for exactly one transfer, then it switches itself off. */
+    const val ONE_TRANSFER = 2
+
+    private const val TEN_MS = 10 * 60 * 1000L
+    private const val KEY_ON = "armOn"
+    private const val KEY_UNTIL = "armUntil"
+    private const val KEY_MODE = "armMode"
+
+    private fun prefs(ctx: Context) =
+        ctx.applicationContext.getSharedPreferences("ember", Context.MODE_PRIVATE)
+
+    /** The window the person chose. Read by the settings page as well as the tile. */
+    fun mode(ctx: Context): Int = prefs(ctx).getInt(KEY_MODE, TEN_MINUTES).coerceIn(0, 2)
+
+    fun setMode(ctx: Context, v: Int) {
+        prefs(ctx).edit().putInt(KEY_MODE, ((v % 3) + 3) % 3).apply()
+    }
+
+    /** True while the tile says this phone is listening and its window has not run out. */
+    fun armed(ctx: Context): Boolean {
+        val p = prefs(ctx)
+        if (!p.getBoolean(KEY_ON, false)) return false
+        val until = p.getLong(KEY_UNTIL, 0L)
+        return until == 0L || System.currentTimeMillis() < until
+    }
+
+    /** Turn it on for the configured window. */
+    fun on(ctx: Context) {
+        val until = when (mode(ctx)) {
+            UNTIL_OFF, ONE_TRANSFER -> 0L            // no clock: it ends when the tile is tapped or a file lands
+            else -> System.currentTimeMillis() + TEN_MS
+        }
+        prefs(ctx).edit().putBoolean(KEY_ON, true).putLong(KEY_UNTIL, until).apply()
+    }
+
+    fun off(ctx: Context) {
+        prefs(ctx).edit().putBoolean(KEY_ON, false).putLong(KEY_UNTIL, 0L).apply()
+    }
+
+    /** The tile was tapped. Returns whether this phone is listening afterwards. */
+    fun toggle(ctx: Context): Boolean {
+        if (armed(ctx)) { off(ctx); return false }
+        on(ctx)
+        return true
+    }
+
+    /** What the tile and the settings row say this window is. */
+    fun label(ctx: Context): String = when (mode(ctx)) {
+        UNTIL_OFF -> "until turned off"
+        ONE_TRANSFER -> "one transfer"
+        else -> "10 minutes"
+    }
+}
+
+/**
+ * The receiving end of a tap, with no screen.
+ *
+ * Started by the tile (or by the system asking again), it advertises under this orb's name, answers the link
+ * [TapService] promised, and puts what arrives where the person can find it. It is a foreground service for the
+ * same reason [TransferService] is: a process that is not in front gets killed, and a killed process cannot
+ * finish a transfer.
+ */
+class ListenService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var courier: Courier? = null
+    private var clock: Job? = null
+    private var arrived = 0
+    private var saying = ""
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "listening", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Waiting for a phone to tap"
+                setShowBadge(false)
+            }
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == STOP) {
+            Arm.off(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // A foreground service has to be foreground within a few seconds of being asked for.
+        foreground("listening · " + Arm.label(this))
+        listen()
+        return START_NOT_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        clock?.cancel()
+        courier?.stop()
+        courier = null
+        // Only hand the tap back if the tile is not still promising it.
+        if (!Arm.armed(this)) Armed.handshake = null
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun listen() {
+        if (courier != null) return
+        val h = Armed.handshake ?: Handshake.withId(Settings.deviceId(this)).also { Armed.handshake = it }
+        val c = Courier(this, out)
+        courier = c
+        c.receive(h, Colour.of(this), Settings.orb(this))
+
+        // The window runs out: stop being findable, and stop holding the process.
+        clock?.cancel()
+        clock = scope.launch {
+            while (true) {
+                delay(2_000L)
+                if (!Arm.armed(this@ListenService)) { stopSelf(); return@launch }
+            }
+        }
+    }
+
+    private val out = object : Courier.Out {
+
+        override fun outbound(index: Int, count: Int, name: String) = Unit
+
+        override fun knock() {
+            foreground("a phone is sending", "tap was answered")
+        }
+
+        override fun delivered(index: Int) = Unit
+
+        override fun meta(m: Meta, index: Int, count: Int, bytes: Long) {
+            saying = m.name
+            foreground("receiving " + m.name, if (count > 1) "${index + 1} of $count" else "", 0)
+        }
+
+        override fun progress(index: Int, done: Long, total: Long, at: Long) {
+            if (total <= 0L) return
+            val percent = (done * 100 / total).toInt().coerceIn(0, 100)
+            foreground("receiving " + saying, "$percent%", percent)
+        }
+
+        override fun cancelled() = Unit
+
+        override fun dropped() = Unit
+
+        override fun received(file: Payload.File, m: Meta, index: Int, bytes: Long) {
+            val where = Files.save(this@ListenService, file, m)
+            arrived++
+            foreground(
+                if (where != null) "saved " + m.name else "couldn't save " + m.name,
+                if (arrived > 1) "$arrived files" else "",
+            )
+            // "One transfer" means exactly that: the window closes behind the file.
+            if (Arm.mode(this@ListenService) == Arm.ONE_TRANSFER) {
+                Arm.off(this@ListenService)
+                stopSelf()
+            }
+        }
+
+        override fun sent() = Unit
+
+        override fun peers(list: List<Peer>) = Unit
+
+        override fun retry(why: String) {
+            foreground("still listening", why)
+        }
+
+        override fun stage(trail: String) = Unit
+
+        override fun failed(why: String) {
+            foreground("couldn't listen", why)
+            Arm.off(this@ListenService)
+            stopSelf()
+        }
+    }
+
+    private fun foreground(title: String, text: String = "", percent: Int? = null) {
+        val note = build(title, text, percent)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(ID, note)
+        }
+    }
+
+    private fun build(title: String, text: String, percent: Int?): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val b = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setColor(Colour.of(this))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(open)
+        if (percent != null) b.setProgress(100, percent, false)
+        else b.setProgress(0, 0, true)
+        if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        return b.build()
+    }
+
+    companion object {
+        const val STOP = "com.ember.app.LISTEN_STOP"
+        private const val CHANNEL = "listen"
+        private const val ID = 0x1EC
+
+        /** Ask for the listener. A refusal is fine: it means the system said no, and nothing is listening. */
+        fun begin(ctx: Context) {
+            runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, ListenService::class.java)) }
+        }
+
+        fun end(ctx: Context) {
+            runCatching { ctx.startService(Intent(ctx, ListenService::class.java).setAction(STOP)) }
+        }
+    }
+}

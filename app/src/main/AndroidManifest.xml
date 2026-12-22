@@ -61,7 +61,30 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
+            <!-- The gear beside the Quick Settings tile opens this, so a long-press on the tile is two taps
+                 from send mode. The platform owns the long-press itself; this is the only hook it offers. -->
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
         </activity>
+
+        <!-- The Quick Settings switch: one tap and this phone is findable with nothing open. -->
+        <service
+            android:name=".EmberTile"
+            android:exported="true"
+            android:icon="@drawable/ic_tile"
+            android:label="ember"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- The listener the tile turns on: receive mode with no screen, held open by a foreground service. -->
+        <service
+            android:name=".ListenService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Bytes keep moving with the screen off or another app in front: a foreground service is what buys
              that, and it is also where the live notification lives. -->
