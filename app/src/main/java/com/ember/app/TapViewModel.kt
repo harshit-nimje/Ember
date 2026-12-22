@@ -316,7 +316,13 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         clearQueue()
         if (mode == m && !cancelledSend) {
             // Already here: nothing to re-arm, but a drag is deliberate, so it also dismisses a result page.
-            if (_phase.value is Phase.Done || _phase.value is Phase.Lost) _phase.value = resting()
+            if (_phase.value is Phase.Done || _phase.value is Phase.Lost) {
+                _phase.value = resting()
+                // A finished batch withdraws the handshake, and the page behind it still says "receiving":
+                // coming back to this mode has to put the tap back on offer, or the next touch is answered
+                // "not found" by a phone that looks armed.
+                syncRadio()
+            }
             return
         }
         mode = m
@@ -359,6 +365,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         val h = Armed.handshake ?: Handshake
             .withId(Settings.deviceId(getApplication()))
             .also { Armed.handshake = it }
+        // Claimed before that stop is delivered, not after: the listener's teardown runs a message later on this
+        // same thread, and it used to clear the handshake installed right here. The phone then advertised while
+        // its card answered every tap with "not found", which is the sender's "that phone isn't receiving".
+        Armed.byApp = true
         courier.receive(h, colour, Settings.orb(getApplication<Application>()))
     }
 
@@ -446,6 +456,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     /** Nothing is being offered any more. */
     private fun disarm() {
+        Armed.byApp = false
         Armed.handshake = null
     }
 
@@ -795,7 +806,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             // The tap's secret proved this link. On phones that hand Nearby no auth token, that secret *is* the
             // whole credential, and it used to live as long as the app did — so a proof captured off one link
             // could be replayed on another. A fresh secret after every batch closes that window.
-            Armed.handshake = null
+            disarm()
             _phase.value = Phase.Done(
                 sending = false,
                 count = count,

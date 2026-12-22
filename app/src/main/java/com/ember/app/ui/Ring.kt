@@ -41,6 +41,7 @@ import com.ember.app.Feel
 import com.ember.app.Peer
 import com.ember.app.TapViewModel
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -74,7 +75,7 @@ internal fun Ring(
     moving: Boolean,
     orbY: Float,
     breath: Float,
-    /** The orb's own target, as a radius around its centre. A finger in here belongs to the orb, not the ring. */
+    /** The orb's own target: half the width of the square it owns. A finger in here belongs to the orb. */
     hold: Dp,
     onTap: (Peer) -> Unit,
     onFan: (List<Peer>) -> Unit,
@@ -127,11 +128,15 @@ internal fun Ring(
                 if (moving || dots.isEmpty()) return@pointerInput
                 val n = dots.size
                 fun under(pos: Offset): Int? {
-                    // The orb is the control. A dot's grab area is generous — thumbs are wide — and the orbit is
-                    // close enough that the top of the orb's own halo falls inside it, so a tap meant for the
-                    // orb used to start a fan on the phone above it and the orb never heard about it. Nothing
-                    // inside the orb's target is ever the ring's.
-                    if (holdPx > 0f && (pos - Offset(size.width * .5f, size.height * .5f + centreY)).getDistance() <= holdPx) return null
+                    // The orb is the control, and its target is a square of this half-width, not a circle, so the
+                    // corners of that square are the orb's too. The orb is composed above this ring, which means a
+                    // tap in there never arrives here at all; this guard is what keeps a sweep honest — a finger
+                    // that starts on a dot and crosses the orb must not catch the phone on the far side of it.
+                    if (holdPx > 0f) {
+                        val dx = abs(pos.x - size.width * .5f)
+                        val dy = abs(pos.y - (size.height * .5f + centreY))
+                        if (dx <= holdPx && dy <= holdPx) return null
+                    }
                     for (i in 0 until n) {
                         val c = dotCentre(i, n, size.width.toFloat(), size.height.toFloat(), orbitPx, 0f, centreY)
                         if ((pos - c).getDistance() <= reachPx) return i

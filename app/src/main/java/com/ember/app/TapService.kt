@@ -13,6 +13,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 object Armed {
     @Volatile var handshake: Handshake? = null
 
+    /**
+     * True while the page itself is offering [handshake]. The tile's listener shares this one slot, and opening
+     * the app always asks that listener to stop, so its teardown must not take away a handshake the page is
+     * already advertising.
+     */
+    @Volatile var byApp = false
+
     /** Non-null while offering a link to an iPhone. */
     val link = MutableStateFlow<String?>(null)
 
