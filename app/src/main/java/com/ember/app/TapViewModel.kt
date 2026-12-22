@@ -150,7 +150,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
                 _iphone.update { if (job?.isActive == true && it != null) IphoneLink(pct) else it }
             }
             _iphone.value = url?.let { IphoneLink(100, it) }
-            if (url == null) say("Upload failed. Check the internet.")
+            if (url == null) { say("Upload failed. Check the internet."); return@launch }
+            // The server drops it at one hour; never keep showing a dead code.
+            delay(55 * 60_000L)
+            _iphone.value = null
+            say("The iPhone link expired.")
         }
     }
 

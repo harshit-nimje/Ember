@@ -3,6 +3,7 @@ package com.ember.app
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -32,38 +33,50 @@ object Drop {
             var sent = 0L
             var last = -1
             for ((i, f) in files.withIndex()) {
-                var conn: HttpURLConnection? = null
-                try {
-                    conn = URL("$base/u/$id/$i/${Uri.encode(f.meta.name)}").openConnection() as HttpURLConnection
-                    conn.requestMethod = "PUT"
-                    conn.doOutput = true
-                    conn.connectTimeout = 15_000
-                    conn.readTimeout = 60_000
-                    conn.setRequestProperty("x-ember-key", BuildConfig.UPLOAD_KEY)
-                    conn.setFixedLengthStreamingMode(f.meta.size)
-                    val input = ctx.contentResolver.openInputStream(f.uri) ?: return@withContext null
-                    input.use { ins ->
-                        conn.outputStream.use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                ensureActive()
-                                val n = ins.read(buf)
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                sent += n
-                                val pct = (sent * 100 / total).toInt().coerceAtMost(99)
-                                if (pct != last) { last = pct; onProgress(pct) }
+                val url = "$base/u/$id/$i/${Uri.encode(f.meta.name)}"
+                val before = sent
+                var ok = false
+                var attempt = 0
+                while (!ok && attempt < 3) {
+                    ensureActive()
+                    if (attempt++ > 0) delay(1500L * attempt)
+                    sent = before
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = URL(url).openConnection() as HttpURLConnection
+                        conn.requestMethod = "PUT"
+                        conn.doOutput = true
+                        conn.connectTimeout = 15_000
+                        conn.readTimeout = 60_000
+                        conn.setRequestProperty("x-ember-key", BuildConfig.UPLOAD_KEY)
+                        conn.setFixedLengthStreamingMode(f.meta.size)
+                        val input = ctx.contentResolver.openInputStream(f.uri) ?: return@withContext null
+                        input.use { ins ->
+                            conn.outputStream.use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    ensureActive()
+                                    val n = ins.read(buf)
+                                    if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    sent += n
+                                    val pct = (sent * 100 / total).toInt().coerceAtMost(99)
+                                    if (pct != last) { last = pct; onProgress(pct) }
+                                }
                             }
                         }
+                        val status = conn.responseCode
+                        ok = status == 201
+                        if (status in 400..499) return@withContext null   // retrying will not change a refusal
+                    } catch (e: java.io.IOException) {
+                        // a dropped connection: go round again
+                    } catch (e: SecurityException) {
+                        return@withContext null
+                    } finally {
+                        conn?.disconnect()
                     }
-                    if (conn.responseCode != 201) return@withContext null
-                } catch (e: java.io.IOException) {
-                    return@withContext null
-                } catch (e: SecurityException) {
-                    return@withContext null
-                } finally {
-                    conn?.disconnect()
                 }
+                if (!ok) return@withContext null
             }
             "$base/d/$id"
         }

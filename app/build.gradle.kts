@@ -76,6 +76,8 @@ dependencies {
     // The one dependency. Nearby Connections does the radio work (BLE discovery, then Wi-Fi Direct / hotspot
     // for speed). The tap decides *who*; this decides *how*. Needs Google Play services on the phone.
     implementation("com.google.android.gms:play-services-nearby:19.3.0")
+    // QR for the iPhone link: pure Java, encode only.
+    implementation("com.google.zxing:core:3.5.3")
 
     testImplementation("junit:junit:4.13.2")
 }
