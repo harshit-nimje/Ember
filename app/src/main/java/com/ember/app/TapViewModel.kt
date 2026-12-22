@@ -296,7 +296,13 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         // the process open, so nothing is stopped here. Idle listening, though, has no reason to run.
         if (busy()) return
         when (_phase.value) {
-            is Phase.Neutral, is Phase.Receive, is Phase.Send -> { courier.stop(); disarm() }
+            is Phase.Neutral, is Phase.Receive, is Phase.Send -> {
+                courier.stop()
+                disarm()
+                // Opening the app took the job off the tile; leaving it gives the job back. Without this the tile
+                // keeps saying "listening" for a phone that stopped being findable the moment the app closed.
+                if (Arm.armed(getApplication())) ListenService.begin(getApplication())
+            }
             else -> {}
         }
     }
