@@ -107,9 +107,12 @@ class ListenService : Service() {
     private var clock: Job? = null
     private var arrived = 0
     private var saying = ""
+    private var batch = 0
+    private var shown = false
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "listening", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Waiting for a phone to tap"
@@ -124,8 +127,10 @@ class ListenService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // A foreground service has to be foreground within a few seconds of being asked for.
+        // A foreground service has to be foreground within a few seconds of being asked for, and then it must
+        // not stay one: waiting to be tapped is not an event worth a notification. See [quiet].
         foreground("listening · " + Arm.label(this))
+        quiet()
         listen()
         return START_NOT_STICKY
     }
@@ -133,9 +138,11 @@ class ListenService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        running = false
         clock?.cancel()
         courier?.stop()
         courier = null
+        quiet()
         // Only hand the tap back if the tile is not still promising it.
         if (!Arm.armed(this)) Armed.handshake = null
         scope.cancel()
@@ -171,6 +178,7 @@ class ListenService : Service() {
 
         override fun meta(m: Meta, index: Int, count: Int, bytes: Long) {
             saying = m.name
+            batch = count
             foreground("receiving " + m.name, if (count > 1) "${index + 1} of $count" else "", 0)
         }
 
@@ -195,7 +203,10 @@ class ListenService : Service() {
             if (Arm.mode(this@ListenService) == Arm.ONE_TRANSFER) {
                 Arm.off(this@ListenService)
                 stopSelf()
+                return
             }
+            // The batch is in: nothing is moving any more, so the notification goes with it.
+            if (index + 1 >= batch) quiet()
         }
 
         override fun sent() = Unit
@@ -222,6 +233,19 @@ class ListenService : Service() {
         } else {
             startForeground(ID, note)
         }
+        shown = true
+    }
+
+    /**
+     * Back to a plain background service: the process stays, the notification does not. Android only demands a
+     * notification for the few seconds around the start; after that, a phone that is merely waiting has nothing
+     * to say. Anything that does move a file calls [foreground] again, so the notification is there exactly
+     * while bytes are, and gone when they stop.
+     */
+    private fun quiet() {
+        if (!shown) return
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        shown = false
     }
 
     private fun build(title: String, text: String, percent: Int?): Notification {
@@ -247,11 +271,15 @@ class ListenService : Service() {
 
     companion object {
         const val STOP = "com.ember.app.LISTEN_STOP"
+
+        /** Whether a listener is already up, so opening the shade does not start a second one. */
+        @Volatile private var running = false
         private const val CHANNEL = "listen"
         private const val ID = 0x1EC
 
         /** Ask for the listener. A refusal is fine: it means the system said no, and nothing is listening. */
         fun begin(ctx: Context) {
+            if (running) return
             runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, ListenService::class.java)) }
         }
 

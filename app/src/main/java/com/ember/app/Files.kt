@@ -86,11 +86,15 @@ object Files {
      */
     fun save(ctx: Context, src: Payload.File, meta: Meta): Uri? {
         val cr = ctx.contentResolver
+        // The name came off the wire. [Meta] already keeps only the last path segment, but a name is what turns
+        // into a path below on Android 8-9, so it is cleaned again here: no separators, no leading dots, no
+        // path a file could climb out of the folder with.
+        val name = safeName(meta.name)
         return try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val from = src.asUri() ?: return null
                 val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, meta.name)
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
                     put(MediaStore.Downloads.MIME_TYPE, meta.mime)
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Ember")
                     put(MediaStore.Downloads.IS_PENDING, 1)
@@ -117,7 +121,9 @@ object Files {
             } else {
                 val from = src.asJavaFile() ?: return null
                 val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Ember").apply { mkdirs() }
-                val to = unique(dir, meta.name)
+                val to = unique(dir, name)
+                // Belt and braces: whatever the name turned into, it stays inside the folder it was meant for.
+                if (!to.canonicalPath.startsWith(dir.canonicalPath + File.separator)) return null
                 from.inputStream().use { ins -> to.outputStream().use { ins.copyTo(it, BUFFER) } }
                 runCatching { from.delete() }
                 // A file:// URI cannot leave the app on Android 8-9: the other app would be handed a path it
@@ -162,6 +168,21 @@ object Files {
         var i = 1
         while (f.exists()) { f = File(dir, name.substring(0, dot) + " ($i)" + name.substring(dot)); i++ }
         return f
+    }
+
+    /**
+     * A name off the wire, made safe to become a path. Separators and leading dots are the two things that turn a
+     * name into somewhere else on the disk, and a very long one is a way to break the file system underneath.
+     */
+    private fun safeName(raw: String): String {
+        val flat = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace("\u0000", "")
+            .map { if (it.isISOControl()) ' ' else it }
+            .joinToString("")
+            .trim()
+            .trimStart('.')
+            .trim()
+        return flat.take(96).ifEmpty { "file" }
     }
 
     private const val BUFFER = 256 * 1024
