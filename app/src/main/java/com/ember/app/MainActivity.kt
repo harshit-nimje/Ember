@@ -33,7 +33,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Feel.init(this)
         Settings.init(application)      // before the first frame: the look and the orb's name come from here
-        if (savedInstanceState == null) takeShare(intent)
+        if (savedInstanceState == null) {
+            takeShare(intent)
+            takeTile(intent)
+        }
         setContent { EmberTheme { Root(vm) } }
 
         // NFC reader mode is on only while a batch is queued and this screen is in front. Leaving the screen
@@ -75,6 +78,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         takeShare(intent)
+        takeTile(intent)
     }
 
     override fun onResume() {
@@ -121,6 +125,15 @@ class MainActivity : ComponentActivity() {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
             if (!text.isNullOrBlank()) vm.addText(text)
         }
+    }
+
+    /**
+     * The gear beside the Quick Settings tile. The platform owns the long-press itself, so this is the only hook
+     * an app gets: it opens Ember already in send mode, where the orb is one tap from the picker.
+     */
+    private fun takeTile(i: Intent?) {
+        if (i?.action != TILE_PREFERENCES) return
+        vm.setMode(Mode.SEND)
     }
 
     // ---- the sending half of the tap -------------------------------------------------------------------
@@ -171,5 +184,10 @@ class MainActivity : ComponentActivity() {
         }
         try { iso.close() } catch (e: Exception) { }
         runOnUiThread { vm.tapped(reply) }
+    }
+
+    private companion object {
+        /** The action the gear beside the Quick Settings tile arrives with. */
+        const val TILE_PREFERENCES = "android.service.quicksettings.action.QS_TILE_PREFERENCES"
     }
 }
