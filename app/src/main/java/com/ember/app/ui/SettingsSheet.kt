@@ -100,11 +100,6 @@ private val SAVERS = arrayOf("off", "on", "automatic (android)")
 
 private fun onOff(b: Boolean) = if (b) "on" else "off"
 
-/** The iPhone handoff needs a build with an upload target and a phone that can be an NFC tag. */
-private fun iphoneHere(ctx: Context): Boolean =
-    BuildConfig.LINK_BASE.isNotEmpty() &&
-        ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION)
-
 // The page's type. Size and line box, always together.
 private val LabelSize = 22.sp
 private val LabelLine = 30.sp
@@ -122,7 +117,6 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
     val p = LocalPalette.current
     val view = LocalView.current
     val ctx = LocalContext.current
-    val iphoneOk = remember { iphoneHere(ctx) }
 
     BackHandler { onClose() }
 
@@ -193,7 +187,7 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
                     note = when (Settings.saver()) {
                         2 -> if (Settings.phoneSaving) "your phone's data saver is on"
                         else "follows Android's own data saver"
-                        1 -> "the iPhone handoff and the update check wait for Wi-Fi"
+                        1 -> "the update check waits for Wi-Fi"
                         else -> "files never use mobile data either way"
                     },
                     onStep = { Settings.updateSaver(Settings.saver() + it) },
@@ -204,19 +198,6 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
             }
 
             Group(3, open) {
-                Section("iphone")
-                Item(
-                    "handoff",
-                    if (!iphoneOk) "not on this phone" else onOff(Settings.iphone),
-                    dim = !iphoneOk,
-                    note = if (iphoneOk) "upload a batch for an iPhone to pick up" else "needs an iPhone link and NFC",
-                ) {
-                    Settings.updateIphone(!Settings.iphone)
-                    Feel.select(view, Settings.iphone)
-                }
-            }
-
-            Group(4, open) {
                 Section("tile")
                 Item(
                     "quick settings",
@@ -229,7 +210,7 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
                 }
             }
 
-            Group(5, open) {
+            Group(4, open) {
                 Spacer(Modifier.height(40.dp))
                 Text(
                     "close",

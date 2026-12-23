@@ -1,7 +1,0 @@
-{
-  "name": "ember-drop",
-  "main": "worker.js",
-  "compatibility_date": "2026-12-01",
-  "ratelimits": [{ "name": "CODES", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }],
-  "kv_namespaces": [{ "binding": "KV", "id": "4e6d606146a14bbbad9570c417d0c6cc" }]
-}

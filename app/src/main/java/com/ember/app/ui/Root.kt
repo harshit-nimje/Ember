@@ -3,7 +3,6 @@ package com.ember.app.ui
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.runtime.collectAsState
-import com.ember.app.Armed
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -160,7 +159,6 @@ fun Root(vm: TapViewModel) {
     val trail by vm.trail.collectAsStateWithLifecycle()
     val newer by vm.newer.collectAsStateWithLifecycle()
     val installing by vm.installing.collectAsStateWithLifecycle()
-    val iphone by vm.iphone.collectAsStateWithLifecycle()
     val nfc = nfcOn()
     val view = LocalView.current
     val ctx = LocalContext.current
@@ -174,15 +172,6 @@ fun Root(vm: TapViewModel) {
         if (uris.isNotEmpty()) { Feel.queued(view); vm.add(uris) }
     }
     LaunchedEffect(Unit) { if (Access.granted(ctx)) vm.onAccess(true) }
-
-    // A phone cannot be an NFC reader and an NFC tag at once, so this is a deliberate swap: while the iPhone
-    // link is on, this phone is a tag and cannot read another Android's tag. Owned here rather than by the page
-    // so a mode transition cannot leave it set after the mode has moved on.
-    // Re-armed on every resume, because MainActivity clears it on pause.
-    LifecycleResumeEffect(iphone?.url, nfc) {
-        Armed.link.value = if (nfc) iphone?.url else null
-        onPauseOrDispose { }
-    }
 
     // ---- where the orb sits ---------------------------------------------------------------------------
 
@@ -598,7 +587,7 @@ fun Root(vm: TapViewModel) {
                 is Phase.Receive -> ModePage(Mode.RECEIVE, sad ?: note, emptyList(), {}, nfc = nfc)
                 is Phase.Send -> ModePage(
                     Mode.SEND, sad ?: note, ph.files, { vm.remove(it) }, peers.isNotEmpty(),
-                    iphone = iphone, onIphone = { vm.setIphone(it) }, nfc = nfc, owed = owed,
+                    nfc = nfc, owed = owed,
                 )
                 is Phase.Linking -> Bottom { Hint(sad ?: note ?: (if (trail.isEmpty()) "linking" else "linking  ·  $trail")) }
                 is Phase.Moving -> MovingPage(ph, heat)

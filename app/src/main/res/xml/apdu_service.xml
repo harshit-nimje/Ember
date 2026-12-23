@@ -7,7 +7,5 @@
         android:category="other"
         android:description="@string/hce_description">
         <aid-filter android:name="F0454D4245525450" />
-        <!-- Standard NFC Forum NDEF application, for the iPhone link. -->
-        <aid-filter android:name="D2760000850101" />
     </aid-group>
 </host-apdu-service>

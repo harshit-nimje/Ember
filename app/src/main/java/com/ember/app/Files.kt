@@ -87,32 +87,6 @@ object Files {
         }
     }
 
-    /** A downloaded file into Downloads/Ember. False, with nothing left behind, unless all [size] bytes landed. */
-    fun saveStream(ctx: Context, raw: String, size: Long, input: InputStream): Boolean {
-        val name = safeName(raw)
-        if (Build.VERSION.SDK_INT >= 29) {
-            val cr = ctx.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, name)
-                // Without a type, photos would land as unknown files.
-                MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
-                    ?.let { put(MediaStore.Downloads.MIME_TYPE, it) }
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Ember")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val to = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
-            val ok = runCatching { cr.openOutputStream(to)!!.use { input.copyTo(it, BUFFER) } == size }.getOrDefault(false)
-            if (ok) cr.update(to, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-            else runCatching { cr.delete(to, null, null) }
-            return ok
-        }
-        val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Ember").apply { mkdirs() }
-        val to = unique(dir, name)
-        val ok = runCatching { to.outputStream().use { input.copyTo(it, BUFFER) } == size }.getOrDefault(false)
-        if (!ok) to.delete()
-        return ok
-    }
-
     /**
      * Copies a received payload into Downloads/Ember and returns where it landed (null if it couldn't be saved).
      * Android 10+ goes through MediaStore, so no storage permission is needed. Android 8-9 writes to the app's

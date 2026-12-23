@@ -22,12 +22,8 @@ android {
         applicationId = "com.ember.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 46
-        versionName = "2.2.2"
-
-        // The iPhone drop. Empty without the two variables, and the app says so instead of uploading.
-        buildConfigField("String", "LINK_BASE", "\"${System.getenv("EMBER_LINK_BASE").orEmpty()}\"")
-        buildConfigField("String", "UPLOAD_KEY", "\"${System.getenv("EMBER_UPLOAD_KEY").orEmpty()}\"")
+        versionCode = 47
+        versionName = "2.3.0"
     }
 
     signingConfigs {

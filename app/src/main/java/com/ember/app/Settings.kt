@@ -20,8 +20,8 @@ import androidx.core.content.ContextCompat
  * the internet. Kept in the same SharedPreferences file the update check already reads, so nothing else has to
  * learn a new file.
  *
- * Every transfer here is phone-to-phone and never touches a network. The app has exactly two online moments —
- * the iPhone handoff and the update check — and [waitForWifi] is the one gate both of them go through.
+ * Every transfer here is phone-to-phone and never touches a network. The app has exactly one online moment,
+ * the update check, and [waitForWifi] is its gate.
  */
 object Settings {
 
@@ -35,10 +35,6 @@ object Settings {
 
     /** Mirror Android's own data saver: when the phone's is on, this one comes on with it. */
     var follow by mutableStateOf(true)
-        private set
-
-    /** The iPhone handoff, if this build has one and this phone can be a tag. */
-    var iphone by mutableStateOf(true)
         private set
 
     /** What this orb is called in another phone's ring. Empty means "the phone's own name". */
@@ -61,7 +57,6 @@ object Settings {
         theme = p.getInt("theme", 0).coerceIn(0, 2)
         saving = p.getBoolean("saving", false)
         follow = p.getBoolean("follow", true)
-        iphone = p.getBoolean("iphone", true)
         name = p.getString("name", "").orEmpty().take(MAX_NAME)
         armMode = Arm.mode(application)
         phoneSaving = systemSaving(application)
@@ -107,11 +102,6 @@ object Settings {
     fun updateFollow(on: Boolean) {
         follow = on
         prefs?.edit()?.putBoolean("follow", on)?.apply()
-    }
-
-    fun updateIphone(on: Boolean) {
-        iphone = on
-        prefs?.edit()?.putBoolean("iphone", on)?.apply()
     }
 
     // ---- the tile ------------------------------------------------------------------------------------

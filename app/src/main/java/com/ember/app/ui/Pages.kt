@@ -3,7 +3,6 @@ package com.ember.app.ui
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.runtime.collectAsState
-import com.ember.app.Armed
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -180,8 +179,6 @@ internal fun ModePage(
     files: List<Outgoing>,
     onRemove: (Outgoing) -> Unit,
     hasPeers: Boolean = false,
-    iphone: TapViewModel.IphoneLink? = null,
-    onIphone: (Boolean) -> Unit = {},
     nfc: Boolean = true,
     owed: List<String> = emptyList(),
 ) {
@@ -197,9 +194,6 @@ internal fun ModePage(
     val ctx = LocalContext.current
     val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled != false
     val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files, hasPeers, nfc, wifi, owed)
-
-    val url = if (mode == Mode.SEND) iphone?.url else null
-    var code by remember(url) { mutableStateOf(url != null) }
 
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
         if (mode != Mode.NEUTRAL) {
@@ -226,34 +220,7 @@ internal fun ModePage(
                 }
             }
         }
-        // The iPhone handoff: the code works with or without NFC.
-        if (mode == Mode.SEND && Settings.iphone) {
-            val label = when {
-                iphone?.url != null -> "show link"
-                iphone != null -> "uploading ${iphone.percent}% · stop"
-                else -> "iPhone link"
-            }
-            Box(Modifier.align(Alignment.TopEnd).padding(top = 68.dp)) {
-                Action(label, dim = iphone == null) {
-                    when {
-                        iphone?.url != null -> code = true
-                        else -> onIphone(iphone == null)
-                    }
-                }
-            }
-        }
-        if (mode == Mode.RECEIVE && Settings.iphone) {
-            FromIphone(nfc, Modifier.align(Alignment.TopEnd).padding(top = 140.dp))   // below the update notice
-        }
         Hint(small, Modifier.align(Alignment.BottomStart).padding(bottom = 40.dp))
-    }
-    AnimatedVisibility(
-        visible = code && url != null,
-        enter = fadeIn(tween(350, easing = Soft)) + scaleIn(tween(500, easing = Soft), initialScale = .94f),
-        exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = .97f),
-    ) {
-        val last = remember { url.orEmpty() }
-        LinkCard(last, nfc, onClose = { code = false }, onStop = { onIphone(false) })
     }
 }
 

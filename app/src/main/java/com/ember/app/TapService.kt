@@ -20,9 +20,6 @@ object Armed {
      */
     @Volatile var byApp = false
 
-    /** Non-null while offering a link to an iPhone. */
-    val link = MutableStateFlow<String?>(null)
-
     /** Time (elapsedRealtime) of the last touch that was answered. The view model watches it; the courier uses it. */
     val touches = MutableStateFlow(0L)
 }
@@ -33,22 +30,14 @@ object Armed {
  */
 class TapService : HostApduService() {
 
-    private var tag: Ndef? = null
-    private var tagUrl: String? = null
-
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
         if (commandApdu == null) return Apdu.UNSUPPORTED
-        if (!Apdu.isSelect(commandApdu)) {
-            val url = Armed.link.value ?: return Apdu.NOT_FOUND
-            // Rebuilt only when the link changes: a reader expects the same tag across a whole read sequence.
-            val t = if (tag != null && tagUrl == url) tag!! else Ndef(url).also { tag = it; tagUrl = url }
-            return t.process(commandApdu)
-        }
+        if (!Apdu.isSelect(commandApdu)) return Apdu.UNSUPPORTED
         val h = Armed.handshake ?: return Apdu.NOT_FOUND
         // Stamp the touch *before* the reply leaves, so by the time the sender connects we already expect it.
         Armed.touches.value = SystemClock.elapsedRealtime()
         return Apdu.reply(h)
     }
 
-    override fun onDeactivated(reason: Int) { tag = null }
+    override fun onDeactivated(reason: Int) = Unit
 }

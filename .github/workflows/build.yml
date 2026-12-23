@@ -51,18 +51,12 @@ jobs:
           echo "name=$v" >> "$GITHUB_OUTPUT"
           echo "Ember $v"
 
-      # The worker's storage and routes: a broken one would only show up when a phone tries to send.
-      - name: Test the worker
-        run: node web/worker.test.mjs && node web/store.test.mjs
-
       # Tests first: the handshake, proof and APDU framing are what keep a stranger out of your phone.
       - name: Test, then build debug + release
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          EMBER_LINK_BASE: ${{ secrets.EMBER_LINK_BASE }}
-          EMBER_UPLOAD_KEY: ${{ secrets.EMBER_UPLOAD_KEY }}
         run: gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
