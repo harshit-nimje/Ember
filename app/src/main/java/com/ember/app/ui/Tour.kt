@@ -59,7 +59,7 @@ private enum class Step(val title: String, val note: String, val dir: Offset = O
     DONE("that's it!", "tap to start"),
 }
 
-private val Pals = listOf(Friend("mira", 0xFF7A3D), Friend("dev", 0x4FB99F), Friend("sam", 0xD16BA5))
+private val Pals = listOf(Friend("mira", 0xFFFF7A3D.toInt()), Friend("dev", 0xFF4FB99F.toInt()), Friend("sam", 0xFFD16BA5.toInt()))
 
 /** The welcome walk-through. A pretend stage: nothing here touches a radio, a file or a permission. */
 @Composable
