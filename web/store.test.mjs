@@ -23,7 +23,7 @@ const fakeKV = () => {
     },
     async getWithMetadata(name) {
       const e = m.get(name);
-      return e ? { value: e.value.slice().buffer, metadata: e.metadata } : null;
+      return e ? { value: e.value.slice().buffer, metadata: e.metadata } : { value: null, metadata: null };
     },
     async delete(keys) { [keys].flat().forEach(k => m.delete(k)); },
     async list({ prefix = '', cursor } = {}) {

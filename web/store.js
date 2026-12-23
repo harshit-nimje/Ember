@@ -103,7 +103,7 @@ export const kv = ns => {
   return {
     async get(key) {
       const got = await ns.getWithMetadata(key, 'arrayBuffer');
-      if (!got) return null;
+      if (!got || got.value === null) return null;
       const meta = got.metadata || {};
       const n = meta.n || 1;
       const value = got.value ? new Uint8Array(got.value) : new Uint8Array(0);
