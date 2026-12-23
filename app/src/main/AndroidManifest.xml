@@ -121,12 +121,5 @@
                 android:name="android.nfc.cardemulation.host_apdu_service"
                 android:resource="@xml/apdu_service" />
         </service>
-        <activity android:name=".LanActivity" android:exported="true" android:label="Ember LAN"
-            android:configChanges="orientation|screenSize|uiMode|keyboardHidden">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
     </application>
 </manifest>

@@ -221,6 +221,7 @@ fun Root(vm: TapViewModel) {
     // The finger writes it while dragging; letting go past a third of the way settles that page open.
     var side by remember { mutableFloatStateOf(0f) }
     var sideWanted by remember { mutableIntStateOf(0) }
+    var net by remember { mutableStateOf(false) }
     var sideHeld by remember { mutableStateOf(false) }
     var pageW by remember { mutableIntStateOf(1) }
     LaunchedEffect(sideWanted, sideHeld) {
@@ -613,7 +614,8 @@ fun Root(vm: TapViewModel) {
         // The page behind the orb. Composed only while some of it is on screen, and sliding on the very value
         // the finger wrote, so a swipe that is let go early goes back without a jump.
         SettingsSheet(open = sheet, onClose = { sideWanted = 0 }, vm = vm)
-        ConnectionsPage(open = friends, onClose = { sideWanted = 0 })
+        ConnectionsPage(open = friends, onClose = { sideWanted = 0 }, onNetwork = { net = true })
+        LanPage(open = net, onClose = { net = false })
 
         // Not over a share that opened the app: that person came to send something.
         if (!Settings.toured && (phase is Phase.Neutral || phase is Phase.NeedAccess)) Tour()

@@ -5,20 +5,25 @@ import java.net.*
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
+/** Someone on this network. [kind] is "pc" or "phone", so the other end draws the right body. */
+class Peer(val name: String, val at: InetSocketAddress, val kind: String)
+
 /** Same-network road, shared by Android and desktop. Prototype: NOT encrypted. */
 class Lan(
     private val name: String,
+    private val kind: String,
     private val dir: File,
-    private val peers: (Map<String, InetSocketAddress>) -> Unit,
+    private val peers: (Map<String, Peer>) -> Unit,
     private val ask: (String) -> Boolean,
     private val log: (String) -> Unit,
+    private val progress: (Float) -> Unit = {},
 ) {
     private val id = java.util.UUID.randomUUID().toString()
     private val server = ServerSocket(0)
     private val port = 53318
     private var udp: MulticastSocket? = null // opened in start(), so a busy port is a message and not a crash
     private val group = InetAddress.getByName("224.0.0.168")
-    private val seen = ConcurrentHashMap<String, Pair<InetSocketAddress, Long>>()
+    private val seen = ConcurrentHashMap<String, Pair<Peer, Long>>()
     @Volatile private var open = true
 
     /**
@@ -40,10 +45,10 @@ class Lan(
 
     fun start() {
         dir.mkdirs()
-        // Anything the network throws here is reported, never thrown: on desktop this runs before the window
-        // is shown, and on Android it runs on the UI thread, so an exception would look like a dead app.
+        // Anything the network throws here is reported, never thrown: this runs on a ui thread, and an
+        // exception there looks like an app that died for no reason.
         val sock = runCatching {
-            // Resolved out here on purpose: inside the socket's apply, `port` is DatagramSocket.getPort(),
+            // Built out here on purpose: inside the socket's apply, `port` is DatagramSocket.getPort(),
             // which is -1 until connected, and that is what "port out of range:-1" was about.
             val at = InetSocketAddress(port)
             MulticastSocket(null).apply {
@@ -52,21 +57,18 @@ class Lan(
                 broadcast = true
             }
         }.getOrElse {
-            log("Could not open port $port (${it.message})")
+            log("could not open port $port (${it.message})")
             return
         }
         udp = sock
         val cards = cards()
-        log(
-            if (cards.isEmpty()) "No network to talk on"
-            else "On " + cards.joinToString { "${it.name} ${ipv4(it)}" }
-        )
+        log(if (cards.isEmpty()) "no network to talk on" else "on " + cards.joinToString { "${it.name} ${ipv4(it)}" })
         var joined = 0
         for (n in cards) if (runCatching { sock.joinGroup(InetSocketAddress(group, port), n) }.isSuccess) joined++
-        if (cards.isNotEmpty() && joined == 0) log("Could not join the group here")
+        if (cards.isNotEmpty() && joined == 0) log("could not join the group here")
         thread(isDaemon = true) {
             while (open) {
-                val b = "EMBER1|$id|${server.localPort}|$name".toByteArray()
+                val b = "EMBER2|$id|${server.localPort}|$kind|$name".toByteArray()
                 for (n in cards) runCatching {
                     sock.networkInterface = n
                     sock.send(DatagramPacket(b, b.size, group, port))
@@ -86,10 +88,10 @@ class Lan(
             while (open) runCatching {
                 val p = DatagramPacket(buf, buf.size)
                 sock.receive(p)
-                val m = String(p.data, 0, p.length).split("|", limit = 4)
-                if (m.size == 4 && m[0] == "EMBER1" && m[1] != id) {
-                    seen["${m[3]} (${p.address.hostAddress})"] =
-                        InetSocketAddress(p.address, m[2].toInt()) to System.currentTimeMillis()
+                val m = String(p.data, 0, p.length).split("|", limit = 5)
+                if (m.size == 5 && m[0] == "EMBER2" && m[1] != id) {
+                    val peer = Peer(m[4], InetSocketAddress(p.address, m[2].toInt()), m[3])
+                    seen["${peer.name} (${p.address.hostAddress})"] = peer to System.currentTimeMillis()
                     publish()
                 }
             }
@@ -114,11 +116,15 @@ class Lan(
             val yes = ask("$from wants to send $count file(s)")
             o.writeBoolean(yes); o.flush()
             if (!yes) return@use
+            progress(0f)
+            var done = 0L
+            var total = 0L
             repeat(count) {
                 // Never trust a remote file name as a path.
                 val clean = i.readUTF().substringAfterLast('/').substringAfterLast('\\')
                     .replace(Regex("[<>:\"|?*\\x00-\\x1f]"), "_").trim('.', ' ').ifEmpty { "file" }
                 var left = i.readLong()
+                total += left
                 var out = File(dir, clean)
                 var n = 1
                 while (out.exists()) out = File(dir, "${n++}-$clean")
@@ -129,15 +135,17 @@ class Lan(
                         while (left > 0) {
                             val r = i.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
                             if (r < 0) throw EOFException()
-                            f.write(buf, 0, r); left -= r
+                            f.write(buf, 0, r); left -= r; done += r
+                            if (total > 0) progress((done.toFloat() / total).coerceIn(0f, 1f))
                         }
                     }
                     check(part.renameTo(out))
                 } finally { part.delete() }
-                log("Saved ${out.absolutePath}")
+                log("saved ${out.name}")
             }
             o.writeBoolean(true); o.flush()
-        }.onFailure { log("Receive failed: ${it.message}") }
+            progress(-1f) // idle
+        }.onFailure { log("receive failed: ${it.message}"); progress(-1f) }
         Unit
     }
 
@@ -150,15 +158,28 @@ class Lan(
                 val o = DataOutputStream(s.getOutputStream().buffered(1 shl 18))
                 val i = DataInputStream(s.getInputStream())
                 o.writeUTF(name); o.writeInt(items.size); o.flush()
-                if (!i.readBoolean()) return@use log("Declined")
-                log("Sending…")
+                if (!i.readBoolean()) return@use log("declined")
+                log("sending…")
+                progress(0f)
+                val total = items.sumOf { it.size }.coerceAtLeast(1L)
+                var done = 0L
                 for (item in items) {
                     o.writeUTF(item.name); o.writeLong(item.size)
-                    item.open().use { check(it.copyTo(o, 1 shl 18) == item.size) { "file changed" } }
+                    item.open().use { input ->
+                        val buf = ByteArray(1 shl 18)
+                        while (true) {
+                            val r = input.read(buf)
+                            if (r < 0) break
+                            o.write(buf, 0, r); done += r
+                            progress((done.toFloat() / total).coerceIn(0f, 1f))
+                        }
+                    }
+                    check(done >= 0) { "file changed" }
                 }
                 o.flush()
-                log(if (i.readBoolean()) "Sent" else "Failed")
+                log(if (i.readBoolean()) "sent" else "failed")
+                progress(-1f) // idle
             }
-        }.onFailure { log("Send failed: ${it.message}") }
+        }.onFailure { log("send failed: ${it.message}"); progress(-1f) }
     }
 }

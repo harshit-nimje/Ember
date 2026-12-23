@@ -5,6 +5,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -41,7 +43,12 @@ import kotlin.math.sin
 
 /** Slides in from the right: everyone this phone has swapped files with, huddled together. */
 @Composable
-internal fun ConnectionsPage(open: Float, onClose: () -> Unit, all: List<Friend> = Friends.all) {
+internal fun ConnectionsPage(
+    open: Float,
+    onClose: () -> Unit,
+    all: List<Friend> = Friends.all,
+    onNetwork: () -> Unit = {},
+) {
     if (open <= 0f) return
     val p = LocalPalette.current
     val ctx = LocalContext.current
@@ -70,7 +77,13 @@ internal fun ConnectionsPage(open: Float, onClose: () -> Unit, all: List<Friend>
         Text(
             "connections", color = p.ink.copy(alpha = .32f),
             fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 16.sp,
-            modifier = Modifier.padding(start = 12.dp, top = 76.dp, bottom = 24.dp),
+            modifier = Modifier.padding(start = 12.dp, top = 76.dp, bottom = 10.dp),
+        )
+        Text(
+            "on this network →", color = p.ember, fontFamily = Type.serif(400), fontSize = 15.sp,
+            modifier = Modifier
+                .padding(start = 12.dp, bottom = 22.dp)
+                .clickable(remember { MutableInteractionSource() }, indication = null) { onNetwork() },
         )
         if (all.isEmpty()) {
             Text(
