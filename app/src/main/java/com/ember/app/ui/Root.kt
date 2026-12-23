@@ -105,6 +105,7 @@ import com.ember.app.Settings
 import com.ember.app.TapViewModel
 import kotlinx.coroutines.delay
 import java.time.LocalTime
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val PagePad = 28.dp
@@ -156,6 +157,18 @@ private object Thoughts {
 
     /** The instruction first, so the gesture is learnt once, then a shuffled deck that never repeats itself. */
     fun deck(): List<String> = listOf("up to send, down to receive") + (lines + greeting()).shuffled()
+}
+
+/** Eases from [from] to [to] over [ms], writing each frame. */
+private suspend fun glide(from: Float, to: Float, ms: Float, set: (Float) -> Unit) {
+    if (from == to) return
+    val start = withFrameNanos { it }
+    while (true) {
+        val t = ((withFrameNanos { it } - start) / 1_000_000f) / ms
+        set(from + (to - from) * Soft.transform(t.coerceIn(0f, 1f)))
+        if (t >= 1f) break
+    }
+    set(to)
 }
 
 /**
@@ -236,16 +249,7 @@ fun Root(vm: TapViewModel) {
     LaunchedEffect(settle, glide, dragging) {
         if (dragging) return@LaunchedEffect        // the finger is in charge; stop any glide mid-flight
         dragVelocityY = 0f
-        val from = orbY
-        if (from == settle) return@LaunchedEffect
-        val start = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            val t = ((now - start) / 1_000_000f) / GlideMs
-            orbY = from + (settle - from) * Soft.transform(t.coerceIn(0f, 1f))
-            if (t >= 1f) break
-        }
-        orbY = settle
+        glide(orbY, settle, GlideMs) { orbY = it }
     }
 
     val sink by animateFloatAsState(if (sad != null) sinkPx else 0f, tween(700, easing = Soft), label = "sink")
@@ -258,47 +262,19 @@ fun Root(vm: TapViewModel) {
 
     // ---- the sheet behind the orb ---------------------------------------------------------------------
 
-    // One value is the sheet: 0 closed, 1 open, and the finger writes it directly while dragging, so the page
-    // follows the swipe instead of waiting for it to end. Letting go past a third of the way settles it open.
-    var sheet by remember { mutableFloatStateOf(0f) }
-    var sheetWanted by remember { mutableStateOf(false) }
-    var sheetHeld by remember { mutableStateOf(false) }
+    // One value for both side pages: 1 is settings (from the left), -1 connections (from the right), 0 neither.
+    // The finger writes it while dragging; letting go past a third of the way settles that page open.
+    var side by remember { mutableFloatStateOf(0f) }
+    var sideWanted by remember { mutableIntStateOf(0) }
+    var sideHeld by remember { mutableStateOf(false) }
     var pageW by remember { mutableIntStateOf(1) }
-    LaunchedEffect(sheetWanted, sheetHeld) {
-        if (sheetHeld) return@LaunchedEffect            // the finger is in charge; stop a glide mid-flight
-        val to = if (sheetWanted) 1f else 0f
-        val from = sheet
-        if (from == to) return@LaunchedEffect
-        val start = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            val t = ((now - start) / 1_000_000f) / 340f
-            sheet = from + (to - from) * Soft.transform(t.coerceIn(0f, 1f))
-            if (t >= 1f) break
-        }
-        sheet = to
+    LaunchedEffect(sideWanted, sideHeld) {
+        if (!sideHeld) glide(side, sideWanted.toFloat(), 340f) { side = it }
     }
-    BackHandler(enabled = sheetWanted || sheet > 0f) { sheetWanted = false }
-
-    // The same again from the right, for connections.
-    var friends by remember { mutableFloatStateOf(0f) }
-    var friendsWanted by remember { mutableStateOf(false) }
-    LaunchedEffect(friendsWanted, sheetHeld) {
-        if (sheetHeld) return@LaunchedEffect
-        val to = if (friendsWanted) 1f else 0f
-        val from = friends
-        if (from == to) return@LaunchedEffect
-        val start = withFrameNanos { it }
-        while (true) {
-            val t = ((withFrameNanos { it } - start) / 1_000_000f) / 340f
-            friends = from + (to - from) * Soft.transform(t.coerceIn(0f, 1f))
-            if (t >= 1f) break
-        }
-        friends = to
-    }
-    // Where the orb has been pushed (right is positive), and how much of it is covered.
-    val side = sheet - friends
-    val cover = (sheet + friends).coerceAtMost(1f)
+    BackHandler(enabled = sideWanted != 0 || side != 0f) { sideWanted = 0 }
+    val sheet = side.coerceAtLeast(0f)
+    val friends = (-side).coerceAtLeast(0f)
+    val cover = abs(side)
 
     // ---- the stage: heat, the orb, the bloom ----------------------------------------------------------
 
@@ -583,7 +559,7 @@ fun Root(vm: TapViewModel) {
                         CustomAccessibilityAction("Send files") { vm.setMode(Mode.SEND); pick.launch(arrayOf("*/*")); true },
                         CustomAccessibilityAction("Receive") { vm.setMode(Mode.RECEIVE); true },
                         CustomAccessibilityAction("Stop") { vm.setMode(Mode.NEUTRAL); true },
-                        CustomAccessibilityAction("Connections") { friendsWanted = true; true },
+                        CustomAccessibilityAction("Connections") { sideWanted = -1; true },
                     ) + peers.map { peer ->
                         CustomAccessibilityAction("Send to " + peer.name.ifEmpty { "a nearby phone" }) { vm.link(peer); true }
                     }
@@ -628,16 +604,13 @@ fun Root(vm: TapViewModel) {
                 .pointerInput(movable) {
                     if (!movable) return@pointerInput
                     val release = {
-                        sheetHeld = false
-                        sheetWanted = sheet > .35f
-                        friendsWanted = friends > .35f
+                        sideHeld = false
+                        sideWanted = if (side > .35f) 1 else if (side < -.35f) -1 else 0
                     }
                     detectHorizontalDragGestures(
-                        onDragStart = { sheetHeld = true },
+                        onDragStart = { sideHeld = true },
                         onHorizontalDrag = { _, dx ->
-                            val next = (sheet - friends + dx / pageW).coerceIn(-1f, 1f)
-                            sheet = next.coerceAtLeast(0f)
-                            friends = (-next).coerceAtLeast(0f)
+                            side = (side + dx / pageW).coerceIn(-1f, 1f)
                         },
                         onDragEnd = release,
                         onDragCancel = release,
@@ -684,8 +657,8 @@ fun Root(vm: TapViewModel) {
 
         // The page behind the orb. Composed only while some of it is on screen, and sliding on the very value
         // the finger wrote, so a swipe that is let go early goes back without a jump.
-        SettingsSheet(open = sheet, onClose = { sheetWanted = false }, vm = vm)
-        ConnectionsPage(open = friends, onClose = { friendsWanted = false })
+        SettingsSheet(open = sheet, onClose = { sideWanted = 0 }, vm = vm)
+        ConnectionsPage(open = friends, onClose = { sideWanted = 0 })
 
         asking?.let { who ->
             Column(
