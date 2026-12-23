@@ -11,4 +11,13 @@ class RosterTest {
         assertEquals(l, Roster.decode(Roster.encode(l)))
         assertEquals(l, Roster.add(l, "  "))
     }
+
+    @Test fun keepsOnlyLatest() {
+        var l = emptyList<Friend>()
+        for (i in 1..Roster.KEPT + 2) l = Roster.add(l, "p$i")
+        l = Roster.add(l, "p3")
+        assertEquals(Roster.KEPT, l.size)
+        assertEquals("p3", l.last().name)
+        assertEquals("p4", l.first().name)
+    }
 }

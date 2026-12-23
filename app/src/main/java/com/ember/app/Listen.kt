@@ -55,10 +55,6 @@ object Arm {
     /** The window the person chose. Read by the settings page as well as the tile. */
     fun mode(ctx: Context): Int = prefs(ctx).getInt(KEY_MODE, TEN_MINUTES).coerceIn(0, 2)
 
-    fun setMode(ctx: Context, v: Int) {
-        prefs(ctx).edit().putInt(KEY_MODE, ((v % 3) + 3) % 3).apply()
-    }
-
     /** True while the tile says this phone is listening and its window has not run out. */
     fun armed(ctx: Context): Boolean {
         val p = prefs(ctx)
@@ -111,7 +107,6 @@ class ListenService : Service() {
     private var arrived = 0
     private var saying = ""
     private var batch = 0
-    private var shown = false
     private var moving = false
     private var awake: PowerManager.WakeLock? = null
 
@@ -126,8 +121,8 @@ class ListenService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Stops the service only. The tile's saved switch is the caller's to change.
         if (intent?.action == STOP) {
-            Arm.off(this)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -136,10 +131,8 @@ class ListenService : Service() {
             if (courier == null) stopSelf()
             return START_NOT_STICKY
         }
-        // A foreground service has to be foreground within a few seconds of being asked for, and then it must
-        // not stay one: waiting to be tapped is not an event worth a notification. See [quiet].
-        foreground("listening · " + Arm.label(this))
-        quiet()
+        // Stays foreground while listening: Android kills a hidden service, and may refuse to re-show it.
+        idle()
         listen()
         return START_NOT_STICKY
     }
@@ -151,7 +144,6 @@ class ListenService : Service() {
         courier?.stop()
         courier = null
         moving(false)
-        quiet()
         // Only hand the tap back if nobody else is promising it: not the tile, and not the page behind it, which
         // asked this listener to stop precisely so it could advertise under the same name itself.
         if (!Arm.armed(this) && !Armed.byApp) Armed.handshake = null
@@ -236,7 +228,7 @@ class ListenService : Service() {
                 // is exactly a tap that lands on nobody.
                 if (Consent.lastOfBatch(index, batch)) {
                     moving(false)
-                    quiet()
+                    idle()
                     scope.launch {
                         delay(ADVERTISE_AGAIN_MS)
                         if (Arm.armed(this@ListenService)) findable()
@@ -299,7 +291,7 @@ class ListenService : Service() {
             delay(RETRY_AGAIN_MS)
             if (Arm.armed(this@ListenService)) {
                 findable()
-                if (broke && !moving) quiet()
+                if (broke && !moving) idle()
             }
         }
     }
@@ -326,24 +318,13 @@ class ListenService : Service() {
     private fun foreground(title: String, text: String = "", percent: Int? = null) {
         val note = build(title, text, percent)
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            startForeground(ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         } else {
             startForeground(ID, note)
         }
-        shown = true
     }
 
-    /**
-     * Back to a plain background service: the process stays, the notification does not. Android only demands a
-     * notification for the few seconds around the start; after that, a phone that is merely waiting has nothing
-     * to say. Anything that does move a file calls [foreground] again, so the notification is there exactly
-     * while bytes are, and gone when they stop.
-     */
-    private fun quiet() {
-        if (!shown) return
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        shown = false
-    }
+    private fun idle() = foreground("listening · " + Arm.label(this))
 
     private fun build(title: String, text: String, percent: Int?): Notification {
         val open = PendingIntent.getActivity(
@@ -361,7 +342,6 @@ class ListenService : Service() {
             .setShowWhen(false)
             .setContentIntent(open)
         if (percent != null) b.setProgress(100, percent, false)
-        else b.setProgress(0, 0, true)
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return b.build()
     }

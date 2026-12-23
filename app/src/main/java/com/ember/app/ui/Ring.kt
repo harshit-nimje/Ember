@@ -151,7 +151,7 @@ internal fun Ring(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val start = under(down.position) ?: return@awaitEachGesture
                     val startDot = dots[start]
-                    fan.begin(startDot, dotCentre(start, n, size.width.toFloat(), size.height.toFloat(), orbitPx, 0f, orbY), down.position)
+                    fan.begin(startDot, dotCentre(start, n, size.width.toFloat(), size.height.toFloat(), orbitPx, 0f, centreY), down.position)
                     var dragged = false
                     var caught = 0
                     while (true) {

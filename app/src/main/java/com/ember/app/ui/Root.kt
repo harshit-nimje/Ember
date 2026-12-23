@@ -105,9 +105,10 @@ import com.ember.app.Settings
 import com.ember.app.TapViewModel
 import kotlinx.coroutines.delay
 import java.time.LocalTime
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val PagePad = 28.dp
+internal val PagePad = 28.dp
 
 /** How far the orb travels to say "send" or "receive". */
 private val Stop = 104.dp
@@ -124,38 +125,16 @@ private val OrbTarget = 220.dp
 /** How long the orb takes to glide to a stop after you let go, in milliseconds. */
 private const val GlideMs = 460f
 
-/** How long each of the app's own thoughts stays on the page. */
-private const val BeatMs = 4600L
-
-/**
- * What Ember thinks about while it waits to be told what to do. It opens by teaching the one gesture that
- * matters, then it just talks to itself: the page should feel alive before you have done anything to it.
- */
-private object Thoughts {
-    private val lines = listOf(
-        "yank on me",
-        "wanna send something?",
-        "can't wait to receive some tea",
-        "ohh, hi there",
-        "seems quiet here",
-        "do something",
-        "two phones, one tap",
-        "nothing here yet",
-        "i move things",
-        "got anything for me?",
-        "up is out, down is in",
-        "still here",
-    )
-
-    private fun greeting(): String = when (LocalTime.now().hour) {
-        in 5..11 -> "good morning"
-        in 12..16 -> "good afternoon"
-        in 17..21 -> "good evening"
-        else -> "still up?"
+/** Eases from [from] to [to] over [ms], writing each frame. */
+private suspend fun glide(from: Float, to: Float, ms: Float, set: (Float) -> Unit) {
+    if (from == to) return
+    val start = withFrameNanos { it }
+    while (true) {
+        val t = ((withFrameNanos { it } - start) / 1_000_000f) / ms
+        set(from + (to - from) * Soft.transform(t.coerceIn(0f, 1f)))
+        if (t >= 1f) break
     }
-
-    /** The instruction first, so the gesture is learnt once, then a shuffled deck that never repeats itself. */
-    fun deck(): List<String> = listOf("up to send, down to receive") + (lines + greeting()).shuffled()
+    set(to)
 }
 
 /**
@@ -236,16 +215,7 @@ fun Root(vm: TapViewModel) {
     LaunchedEffect(settle, glide, dragging) {
         if (dragging) return@LaunchedEffect        // the finger is in charge; stop any glide mid-flight
         dragVelocityY = 0f
-        val from = orbY
-        if (from == settle) return@LaunchedEffect
-        val start = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            val t = ((now - start) / 1_000_000f) / GlideMs
-            orbY = from + (settle - from) * Soft.transform(t.coerceIn(0f, 1f))
-            if (t >= 1f) break
-        }
-        orbY = settle
+        glide(orbY, settle, GlideMs) { orbY = it }
     }
 
     val sink by animateFloatAsState(if (sad != null) sinkPx else 0f, tween(700, easing = Soft), label = "sink")
@@ -258,47 +228,19 @@ fun Root(vm: TapViewModel) {
 
     // ---- the sheet behind the orb ---------------------------------------------------------------------
 
-    // One value is the sheet: 0 closed, 1 open, and the finger writes it directly while dragging, so the page
-    // follows the swipe instead of waiting for it to end. Letting go past a third of the way settles it open.
-    var sheet by remember { mutableFloatStateOf(0f) }
-    var sheetWanted by remember { mutableStateOf(false) }
-    var sheetHeld by remember { mutableStateOf(false) }
+    // One value for both side pages: 1 is settings (from the left), -1 connections (from the right), 0 neither.
+    // The finger writes it while dragging; letting go past a third of the way settles that page open.
+    var side by remember { mutableFloatStateOf(0f) }
+    var sideWanted by remember { mutableIntStateOf(0) }
+    var sideHeld by remember { mutableStateOf(false) }
     var pageW by remember { mutableIntStateOf(1) }
-    LaunchedEffect(sheetWanted, sheetHeld) {
-        if (sheetHeld) return@LaunchedEffect            // the finger is in charge; stop a glide mid-flight
-        val to = if (sheetWanted) 1f else 0f
-        val from = sheet
-        if (from == to) return@LaunchedEffect
-        val start = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            val t = ((now - start) / 1_000_000f) / 340f
-            sheet = from + (to - from) * Soft.transform(t.coerceIn(0f, 1f))
-            if (t >= 1f) break
-        }
-        sheet = to
+    LaunchedEffect(sideWanted, sideHeld) {
+        if (!sideHeld) glide(side, sideWanted.toFloat(), 340f) { side = it }
     }
-    BackHandler(enabled = sheetWanted || sheet > 0f) { sheetWanted = false }
-
-    // The same again from the right, for connections.
-    var friends by remember { mutableFloatStateOf(0f) }
-    var friendsWanted by remember { mutableStateOf(false) }
-    LaunchedEffect(friendsWanted, sheetHeld) {
-        if (sheetHeld) return@LaunchedEffect
-        val to = if (friendsWanted) 1f else 0f
-        val from = friends
-        if (from == to) return@LaunchedEffect
-        val start = withFrameNanos { it }
-        while (true) {
-            val t = ((withFrameNanos { it } - start) / 1_000_000f) / 340f
-            friends = from + (to - from) * Soft.transform(t.coerceIn(0f, 1f))
-            if (t >= 1f) break
-        }
-        friends = to
-    }
-    // Where the orb has been pushed (right is positive), and how much of it is covered.
-    val side = sheet - friends
-    val cover = (sheet + friends).coerceAtMost(1f)
+    BackHandler(enabled = sideWanted != 0 || side != 0f) { sideWanted = 0 }
+    val sheet = side.coerceAtLeast(0f)
+    val friends = (-side).coerceAtLeast(0f)
+    val cover = abs(side)
 
     // ---- the stage: heat, the orb, the bloom ----------------------------------------------------------
 
@@ -583,7 +525,7 @@ fun Root(vm: TapViewModel) {
                         CustomAccessibilityAction("Send files") { vm.setMode(Mode.SEND); pick.launch(arrayOf("*/*")); true },
                         CustomAccessibilityAction("Receive") { vm.setMode(Mode.RECEIVE); true },
                         CustomAccessibilityAction("Stop") { vm.setMode(Mode.NEUTRAL); true },
-                        CustomAccessibilityAction("Connections") { friendsWanted = true; true },
+                        CustomAccessibilityAction("Connections") { sideWanted = -1; true },
                     ) + peers.map { peer ->
                         CustomAccessibilityAction("Send to " + peer.name.ifEmpty { "a nearby phone" }) { vm.link(peer); true }
                     }
@@ -628,16 +570,13 @@ fun Root(vm: TapViewModel) {
                 .pointerInput(movable) {
                     if (!movable) return@pointerInput
                     val release = {
-                        sheetHeld = false
-                        sheetWanted = sheet > .35f
-                        friendsWanted = friends > .35f
+                        sideHeld = false
+                        sideWanted = if (side > .35f) 1 else if (side < -.35f) -1 else 0
                     }
                     detectHorizontalDragGestures(
-                        onDragStart = { sheetHeld = true },
+                        onDragStart = { sideHeld = true },
                         onHorizontalDrag = { _, dx ->
-                            val next = (sheet - friends + dx / pageW).coerceIn(-1f, 1f)
-                            sheet = next.coerceAtLeast(0f)
-                            friends = (-next).coerceAtLeast(0f)
+                            side = (side + dx / pageW).coerceIn(-1f, 1f)
                         },
                         onDragEnd = release,
                         onDragCancel = release,
@@ -672,6 +611,21 @@ fun Root(vm: TapViewModel) {
             }
         }
 
+        if (busy) {
+            Text(
+                "✕", color = p.ink.copy(alpha = .6f), fontSize = 26.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 96.dp)
+                    .semantics { contentDescription = "cancel transfer" }
+                    .clickable(remember { MutableInteractionSource() }, indication = null) { Feel.press(view); vm.cancel() }
+                    .padding(20.dp),
+            )
+        }
+
+        // The page behind the orb. Composed only while some of it is on screen, and sliding on the very value
+        // the finger wrote, so a swipe that is let go early goes back without a jump.
+        SettingsSheet(open = sheet, onClose = { sideWanted = 0 }, vm = vm)
+        ConnectionsPage(open = friends, onClose = { sideWanted = 0 })
+
         asking?.let { who ->
             Column(
                 Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 180.dp),
@@ -691,21 +645,6 @@ fun Root(vm: TapViewModel) {
                 }
             }
         }
-
-        if (busy) {
-            Text(
-                "✕", color = p.ink.copy(alpha = .6f), fontSize = 26.sp,
-                modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 96.dp)
-                    .semantics { contentDescription = "cancel transfer" }
-                    .clickable(remember { MutableInteractionSource() }, indication = null) { Feel.press(view); vm.cancel() }
-                    .padding(20.dp),
-            )
-        }
-
-        // The page behind the orb. Composed only while some of it is on screen, and sliding on the very value
-        // the finger wrote, so a swipe that is let go early goes back without a jump.
-        SettingsSheet(open = sheet, onClose = { sheetWanted = false }, vm = vm)
-        ConnectionsPage(open = friends, onClose = { friendsWanted = false })
 
         // The build and what it can see, in the corner. Small enough to ignore, exact enough to end an argument
         // about which version is installed and whether discovery is finding anything.
@@ -790,444 +729,4 @@ private fun openNfcSettings(ctx: Context) {
     runCatching {
         ctx.startActivity(Intent(PhoneSettings.ACTION_NFC_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
-}
-
-// =====================================================================================================
-// Pages
-// =====================================================================================================
-
-@Composable
-private fun AccessPage(onAllow: () -> Unit) {
-    val p = LocalPalette.current
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
-        Spacer(Modifier.height(88.dp))
-        Reveal(200) { Label("nearby") }
-        Spacer(Modifier.height(10.dp))
-        Reveal(600) { Big("Allow nearby.") }
-        Spacer(Modifier.height(28.dp))
-        Reveal(1200) {
-            Text(
-                "So Ember can find the phone you touch. Files go straight between the two phones.",
-                color = p.ink.copy(alpha = .6f),
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
-                fontSize = 19.sp, lineHeight = 27.sp,
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        Reveal(1800) { Action("allow", onClick = onAllow) }
-        Spacer(Modifier.height(48.dp))
-    }
-}
-
-/**
- * Neutral, receiving or sending: the same page with one word and, when there is a queue, the queue itself.
- * Nothing here is a button. The orb is the control, and these lines only say what the orb is doing.
- */
-@Composable
-private fun ModePage(
-    mode: Mode,
-    line: String?,
-    files: List<Outgoing>,
-    onRemove: (Outgoing) -> Unit,
-    hasPeers: Boolean = false,
-    iphone: TapViewModel.IphoneLink? = null,
-    onIphone: (Boolean) -> Unit = {},
-    nfc: Boolean = true,
-    owed: List<String> = emptyList(),
-) {
-    val p = LocalPalette.current
-
-    // Neutral is the only page with nothing to say, so it says something on its own.
-    val deck = remember { Thoughts.deck() }
-    var beat by remember { mutableIntStateOf(0) }
-    LaunchedEffect(mode) {
-        if (mode != Mode.NEUTRAL) return@LaunchedEffect
-        while (true) { delay(BeatMs); beat++ }
-    }
-    val ctx = LocalContext.current
-    val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled != false
-    val small = line ?: if (mode == Mode.NEUTRAL) deck[beat % deck.size] else defaultLine(mode, files, hasPeers, nfc, wifi, owed)
-
-    val url = if (mode == Mode.SEND) iphone?.url else null
-    var code by remember(url) { mutableStateOf(url != null) }
-
-    Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
-        if (mode != Mode.NEUTRAL) {
-            Text(
-                if (mode == Mode.SEND) "send" else "receive",
-                color = p.ink.copy(alpha = .3f),
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 16.sp,
-                modifier = Modifier.align(Alignment.TopStart).padding(top = 76.dp),
-            )
-        }
-        if (mode == Mode.SEND && files.isNotEmpty()) {
-            Column(Modifier.align(Alignment.BottomStart).padding(bottom = 92.dp)) {
-                files.take(4).forEachIndexed { idx, f ->
-                    key(f.uri) { Reveal(idx * 65) { FileRow(f, onRemove) } }
-                }
-                if (files.size > 4) {
-                    Reveal(4 * 65) {
-                        Text(
-                            "+${files.size - 4} more",
-                            color = p.ink.copy(alpha = .3f),
-                            fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 15.sp,
-                        )
-                    }
-                }
-            }
-        }
-        // The iPhone handoff: the code works with or without NFC.
-        if (mode == Mode.SEND && Settings.iphone) {
-            val label = when {
-                iphone?.url != null -> "show code"
-                iphone != null -> "uploading ${iphone.percent}% · stop"
-                else -> "iPhone link"
-            }
-            Box(Modifier.align(Alignment.TopEnd).padding(top = 68.dp)) {
-                Action(label, dim = iphone == null) {
-                    when {
-                        iphone?.url != null -> code = true
-                        else -> onIphone(iphone == null)
-                    }
-                }
-            }
-        }
-        Hint(small, Modifier.align(Alignment.BottomStart).padding(bottom = 40.dp))
-    }
-    AnimatedVisibility(
-        visible = code && url != null,
-        enter = fadeIn(tween(350, easing = Soft)) + scaleIn(tween(500, easing = Soft), initialScale = .94f),
-        exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = .97f),
-    ) {
-        val last = remember { url.orEmpty() }
-        LinkCard(last, nfc, onClose = { code = false }, onStop = { onIphone(false) })
-    }
-}
-
-private fun defaultLine(
-    mode: Mode,
-    files: List<Outgoing>,
-    hasPeers: Boolean,
-    nfc: Boolean,
-    wifi: Boolean,
-    owed: List<String> = emptyList(),
-): String = when (mode) {
-    Mode.NEUTRAL -> "up to send, down to receive"
-    Mode.RECEIVE -> when {
-        !wifi -> "turn Wi-Fi on for speed. no network needed"
-        nfc -> "touch a phone that has a file"
-        else -> "waiting. the sender taps your glow"
-    }
-    Mode.SEND -> when {
-        files.isEmpty() -> "tap the glow to choose files"
-        !wifi -> "turn Wi-Fi on for speed. no network needed"
-        // A fan that outlived the app: who this batch still owes, and nothing else. The orbs themselves are
-        // gone with the process that linked to them, so the names are the honest remainder.
-        owed.isNotEmpty() && !hasPeers -> "still owed to " + owed.joinToString("  ·  ")
-        hasPeers -> if (nfc) "touch a phone, or tap a glow" else "tap a glow to send"
-        else -> if (nfc) "touch the other phone" else "looking for phones. put the other in receive"
-    }
-}
-
-/** One queued file. Swipe it left to take it off the batch. */
-@Composable
-private fun FileRow(f: Outgoing, onRemove: (Outgoing) -> Unit) {
-    val p = LocalPalette.current
-    val view = LocalView.current
-    var dx by remember(f) { mutableFloatStateOf(0f) }
-    var armed by remember(f) { mutableStateOf(false) }
-    val slide by animateFloatAsState(dx, spring(dampingRatio = 0.72f, stiffness = 700f), label = "slide")
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .offset { IntOffset(slide.roundToInt(), 0) }
-            .graphicsLayer { alpha = (1f + slide / 260.dp.toPx()).coerceIn(.2f, 1f) }
-            .pointerInput(f) {
-                val threshold = -110.dp.toPx()
-                detectHorizontalDragGestures(
-                    onHorizontalDrag = { _, d ->
-                        dx = (dx + d).coerceAtMost(0f)
-                        val past = dx < threshold
-                        if (past != armed) {
-                            armed = past
-                            if (past) Feel.dial(view)
-                        }
-                    },
-                    onDragEnd = {
-                        if (dx < threshold) {
-                            Feel.aside(view)
-                            onRemove(f)
-                        } else {
-                            dx = 0f
-                            armed = false
-                        }
-                    },
-                    onDragCancel = {
-                        dx = 0f
-                        armed = false
-                    },
-                )
-            },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            f.meta.name, color = p.ink.copy(alpha = .78f),
-            fontFamily = Type.serif(350), fontWeight = FontWeight(350), fontSize = 17.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            Fmt.size(f.meta.size), color = p.ink.copy(alpha = .3f),
-            fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 14.sp,
-            modifier = Modifier.padding(start = 12.dp),
-        )
-    }
-}
-
-/** The numerals are the whole page. Heavier means faster. */
-@Composable
-private fun MovingPage(m: Phase.Moving, heat: Float) {
-    val p = LocalPalette.current
-    val pct = Progress.percent(m.done, m.total)
-    val w = Heat.weight(heat)
-
-    Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
-        Row(
-            Modifier.align(Alignment.Center).offset(y = (-92).dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            Text(
-                "$pct", color = p.ink,
-                fontFamily = Type.serif(w), fontWeight = FontWeight(w), fontSize = 132.sp,
-                letterSpacing = (-0.02).em,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-            )
-            Text(
-                "%", color = p.ink.copy(alpha = .45f),
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 28.sp,
-                modifier = Modifier.padding(start = 6.dp, bottom = 26.dp),
-            )
-        }
-        Column(Modifier.align(Alignment.Center).offset(y = 58.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                m.name, color = p.ink.copy(alpha = .5f),
-                fontFamily = Type.serif(350), fontWeight = FontWeight(350), fontSize = 17.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                Fmt.status(m.index, m.count, m.speed, Eta.seconds(m.done, m.total, m.speed)),
-                color = p.ink.copy(alpha = .35f),
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 15.sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-            )
-        }
-
-        // One batch, several phones: they stand in line, each with its own bar, because the radio serves them
-        // one at a time. The one being served fills; the ones behind it wait their turn in the same place.
-        if (m.targets.size > 1) {
-            val frac = if (m.total > 0) (m.done.toFloat() / m.total).coerceIn(0f, 1f) else 0f
-            Column(Modifier.align(Alignment.BottomStart).padding(bottom = 78.dp)) {
-                m.targets.forEachIndexed { i, who -> QueueRow(who, i, m.at, frac) }
-            }
-        }
-    }
-}
-
-/** One phone in the queue: its name, where it has got to, and a hairline that fills. */
-@Composable
-private fun QueueRow(name: String, index: Int, at: Int, frac: Float) {
-    val p = LocalPalette.current
-    val done = index < at
-    val live = index == at
-    val fill by animateFloatAsState(
-        if (done) 1f else if (live) frac else 0f, tween(300, easing = LinearEasing), label = "fill",
-    )
-    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                name,
-                color = p.ink.copy(alpha = if (live) .8f else .38f),
-                fontFamily = Type.serif(if (live) 400 else 300),
-                fontWeight = FontWeight(if (live) 400 else 300), fontSize = 16.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                when {
-                    done -> "sent"
-                    live -> "${(frac * 100).roundToInt()}%"
-                    else -> "waiting"
-                },
-                color = p.ink.copy(alpha = .3f),
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 13.sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-                modifier = Modifier.padding(start = 12.dp),
-            )
-        }
-        Spacer(Modifier.height(5.dp))
-        Box(
-            Modifier.fillMaxWidth().height(1.dp).drawBehind {
-                drawRect(p.ink.copy(alpha = .12f))
-                if (fill > 0f) drawRect(p.ember.copy(alpha = .85f), size = Size(size.width * fill, size.height))
-            }
-        )
-    }
-}
-
-@Composable
-private fun DonePage(d: Phase.Done, onOpen: () -> Unit, onAgain: () -> Unit) {
-    val p = LocalPalette.current
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
-        Spacer(Modifier.height(88.dp))
-        Reveal(100) { Label(if (d.sending) "sent" else "received") }
-        Spacer(Modifier.height(10.dp))
-        Reveal(500) {
-            Text(
-                d.name, color = p.ink,
-                fontFamily = Type.serif(300), fontWeight = FontWeight(300),
-                fontSize = 44.sp, lineHeight = 48.sp, letterSpacing = (-0.005).em,
-                maxLines = 3, overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.height(14.dp))
-        Reveal(900) {
-            Text(
-                Fmt.summary(d.bytes, d.seconds), color = p.ink.copy(alpha = .38f),
-                fontFamily = Type.serif(350), fontWeight = FontWeight(350), fontSize = 17.sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        Reveal(1400) {
-            Row {
-                if (!d.sending) {
-                    Action("open", onClick = onOpen)
-                    Spacer(Modifier.width(28.dp))
-                }
-                Action(if (d.sending) "send to another" else "again", onClick = onAgain)
-            }
-        }
-        Spacer(Modifier.height(48.dp))
-    }
-}
-
-@Composable
-private fun LostPage(l: Phase.Lost, onAgain: () -> Unit, onLeave: () -> Unit) {
-    val p = LocalPalette.current
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad)) {
-        Spacer(Modifier.height(88.dp))
-        Reveal(100) { Big("Lost it.") }
-        Spacer(Modifier.height(22.dp))
-        Reveal(700) {
-            Text(
-                l.why, color = p.ink.copy(alpha = .6f),
-                fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
-                fontSize = 19.sp, lineHeight = 27.sp,
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        Reveal(1200) {
-            Row {
-                if (l.files.isNotEmpty()) {
-                    Action("again", onClick = onAgain)
-                    Spacer(Modifier.width(28.dp))
-                    Action("leave it", dim = true, onClick = onLeave)
-                } else {
-                    Action("ok", onClick = onAgain)
-                }
-            }
-        }
-        Spacer(Modifier.height(48.dp))
-    }
-}
-
-// =====================================================================================================
-// Small pieces
-// =====================================================================================================
-
-@Composable
-private fun Bottom(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = PagePad).padding(bottom = 40.dp)) {
-        Box(Modifier.align(Alignment.BottomStart)) { content() }
-    }
-}
-
-/** The one quiet line at the foot of the page. Changing text glides softly up and crossfades. */
-@Composable
-private fun Hint(text: String, modifier: Modifier = Modifier) {
-    val p = LocalPalette.current
-    AnimatedContent(
-        targetState = text,
-        modifier = modifier,
-        transitionSpec = {
-            (slideInVertically(tween(420, easing = Soft)) { it / 3 } + fadeIn(tween(420, easing = Soft))) togetherWith
-                (slideOutVertically(tween(240, easing = Soft)) { -it / 4 } + fadeOut(tween(240, easing = Soft)))
-        },
-        label = "hint",
-    ) { t ->
-        Text(
-            t, color = p.ink.copy(alpha = .32f),
-            fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic,
-            fontSize = 16.sp, lineHeight = 22.sp,
-        )
-    }
-}
-
-@Composable
-private fun Label(text: String) {
-    val p = LocalPalette.current
-    Text(
-        text, color = p.ink.copy(alpha = .32f),
-        fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 16.sp,
-    )
-}
-
-@Composable
-private fun Big(text: String) {
-    val p = LocalPalette.current
-    Text(
-        text, color = p.ink,
-        fontFamily = Type.serif(300), fontWeight = FontWeight(300), fontSize = 44.sp,
-        letterSpacing = (-0.005).em,
-    )
-}
-
-/** Lowercase italic in the accent colour, like Still's "begin fresh". */
-@Composable
-private fun Action(text: String, dim: Boolean = false, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    val click by rememberUpdatedState(onClick)
-    var down by remember { mutableStateOf(false) }
-    val press by animateFloatAsState(if (down) 1f else 0f, spring(stiffness = 600f), label = "press")
-    Text(
-        text, color = if (dim) p.ink.copy(alpha = .4f) else p.accent,
-        fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 24.sp,
-        modifier = Modifier
-            .graphicsLayer { scaleX = 1f - .05f * press; scaleY = scaleX; alpha = 1f - .3f * press }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = { down = true; tryAwaitRelease(); down = false },
-                    onTap = { click() },
-                )
-            }
-            .padding(vertical = 10.dp),
-    )
-}
-
-/** Things arrive one after another and settle, never pop. */
-@Composable
-private fun Reveal(delayMs: Int, content: @Composable () -> Unit) {
-    val a = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        delay(delayMs.toLong())
-        a.animateTo(1f, tween(900, easing = Soft))
-    }
-    Box(
-        Modifier.graphicsLayer {
-            alpha = a.value
-            translationY = (1f - a.value) * 14.dp.toPx()
-        }
-    ) { content() }
 }

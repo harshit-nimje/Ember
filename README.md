@@ -54,7 +54,8 @@ until the receiver's proof checks out.
 
 ## What v1 is not
 
-- **One peer at a time, app open on both phones.** Receiving does not work from the background.
+- **One peer at a time.** The sender's app must be open. The receiver can turn on the Quick Settings tile
+  instead, which keeps a silent notification while it listens. Not yet verified on a device.
 - **NFC phone-to-phone varies by maker.** Test on more than one pair. Without NFC the ring still works.
 - **It asks for location.** Nearby Connections will not discover nearby phones without the location permission
   and location switched on, on a lot of devices, whatever the Android version. Nothing is ever used to find
@@ -102,7 +103,9 @@ The GitHub workflow runs the tests, builds the APK and attaches it to a release 
 - `Update.kt` asks the repo whether a newer release exists (the only network call)
 - `TapService.kt` receiving half of the tap (host card emulation)
 - `TapViewModel.kt` the state machine behind every screen
-- `ui/Root.kt` every screen; `ui/Theme.kt` and `Feel.kt` carried over from Still
+- `FanQueue.kt` who is next, done and owed in a group send
+- `Listen.kt` the Quick Settings tile's background receiver
+- `ui/Root.kt` the stage; `ui/Pages.kt` the pages; `ui/Theme.kt` and `Feel.kt` carried over from Still
 
 ## iPhone link (test)
 
@@ -119,4 +122,5 @@ npx wrangler secret put UPLOAD_KEY       # any long random string
 ```
 
 Then add repo secrets `EMBER_LINK_BASE` (that URL) and `EMBER_UPLOAD_KEY` (that string) and build. The key ships
-inside the APK, so anyone who unpacks a public release can upload to your bucket: fine for a test, not for launch.
+inside the APK, so anyone who unpacks a public release can upload to your bucket. The worker refuses uploads once
+the bucket holds 2 GB, which bounds storage; redeploy it after changes.

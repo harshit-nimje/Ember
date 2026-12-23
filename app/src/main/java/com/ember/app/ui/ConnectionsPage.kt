@@ -80,6 +80,9 @@ internal fun ConnectionsPage(open: Float, onClose: () -> Unit) {
                 modifier = Modifier.padding(12.dp),
             )
         } else BoxWithConstraints(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            // One clock for the page; [Alive] gives each state its own offset by position.
+            val states = remember { HashMap<String, MascotState>() }
+            Alive { all.map { states.getOrPut(it.name) { MascotState() } } }
             val cols = if (all.size <= 4) 2 else 3
             // Read once, here: BoxWithConstraintsScope is a layout scope marker, so its members resolve only in
             // this immediate content lambda — inside the loops below there is no implicit receiver for them.
@@ -96,7 +99,7 @@ internal fun ConnectionsPage(open: Float, onClose: () -> Unit) {
                         val x = if (alone) (width - cell) / 2 else cell * (i % cols)
                         val y = cell * (row * .95f + (i % cols % 2) * .28f + h * .14f)
                         Huddler(
-                            f, i, (h - .5f) * 12f,
+                            f, states.getOrPut(f.name) { MascotState() }, i, (h - .5f) * 12f,
                             Modifier.offset(x + cell * ((h - .5f) * .16f), y).size(cell, cell * 1.15f),
                             onHold = { forgetting = f.name },
                         )
@@ -121,11 +124,10 @@ internal fun ConnectionsPage(open: Float, onClose: () -> Unit) {
 
 /** One mascot and its sign. The arms reach or squash to whatever width the name needs. */
 @Composable
-private fun Huddler(f: Friend, i: Int, lean: Float, modifier: Modifier, onHold: () -> Unit) {
+private fun Huddler(f: Friend, state: MascotState, i: Int, lean: Float, modifier: Modifier, onHold: () -> Unit) {
     val p = LocalPalette.current
     val dark = LocalDark.current
     val view = LocalView.current
-    val state = remember { MascotState() }
     var taps by remember { mutableIntStateOf(0) }
     var happy by remember { mutableStateOf(false) }
     val pop = remember { Animatable(0f) }       // swells in, then the sign unfurls
@@ -134,7 +136,6 @@ private fun Huddler(f: Friend, i: Int, lean: Float, modifier: Modifier, onHold: 
     val style = TextStyle(color = p.ink, fontFamily = Type.serif(400), fontSize = 14.sp)
     val colour = Color(f.colour)
 
-    Alive { listOf(state) }
     LaunchedEffect(Unit) {
         delay(i * 90L)
         pop.animateTo(1f, spring(dampingRatio = .45f, stiffness = 260f))

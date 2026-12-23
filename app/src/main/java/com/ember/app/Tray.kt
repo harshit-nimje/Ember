@@ -12,7 +12,7 @@ package com.ember.app
  *
  * Two shapes, both line-per-entry, both versioned by their first line:
  *   files:  <uri>|<size>|<name>|<mime>
- *   queue:  <name>|<argb colour>|<done 0 or 1>
+ *   queue:  <name>|<argb colour>|<done 0 or 1>[|<id>]
  *
  * The separator is escaped inside every field, so a file called "a|b" or an orb called "maya's pixel" cannot
  * turn one row into two.
@@ -23,7 +23,7 @@ object Tray {
     class File(val uri: String, val name: String, val size: Long, val mime: String)
 
     /** One orb of the queue: what it was called, the colour it showed, and whether it has the batch already. */
-    class Item(val name: String, val colour: Int, val done: Boolean)
+    class Item(val name: String, val colour: Int, val done: Boolean, val id: String = "")
 
     private const val V = "1"
 
@@ -43,7 +43,8 @@ object Tray {
 
     fun queue(items: List<Item>): String =
         (listOf(V) + items.map {
-            esc(it.name) + "|" + (it.colour.toLong() and 0xFFFFFFFFL).toString(16) + "|" + (if (it.done) "1" else "0")
+            esc(it.name) + "|" + (it.colour.toLong() and 0xFFFFFFFFL).toString(16) + "|" + (if (it.done) "1" else "0") +
+                (if (it.id.isEmpty()) "" else "|" + esc(it.id))
         }).joinToString("\n")
 
     fun readQueue(text: String?): List<Item> {
@@ -52,7 +53,7 @@ object Tray {
             val f = row.split('|')
             if (f.size < 3) return@mapNotNull null
             val colour = f[1].toLongOrNull(16)?.toInt() ?: 0
-            Item(unesc(f[0]), colour, f[2] == "1")
+            Item(unesc(f[0]), colour, f[2] == "1", unesc(f.getOrElse(3) { "" }))
         }
     }
 

@@ -365,14 +365,7 @@ class Courier(context: Context, private val out: Out) {
      */
     fun retarget(next: String) {
         if (role != Role.SEND) return
-        finished = false
-        main.removeCallbacks(redo)
-        peer?.let { client.disconnectFromEndpoint(it) }
-        dropLink()
-        requested = false
-        sendIndex = 0
-        attempts = 0
-        filePayloadId = 0L
+        dropPeer()
         linkTo(next)
     }
 
