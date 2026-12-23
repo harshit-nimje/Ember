@@ -59,6 +59,8 @@ class Courier(context: Context, private val out: Out) {
         fun outbound(index: Int, count: Int, name: String)
         /** Receiver only: a sender is linking to this phone. */
         fun knock()
+        /** Receiver only: [who] wants to send without a tap; answer with [Courier.answer]. Null withdraws the question. */
+        fun ask(who: String?)
         /** Sender only: the receiver has file [index] whole. */
         fun delivered(index: Int)
         /** Receiver only: file [index] of [count] is announced, and the batch is [bytes] long in total. */
@@ -124,6 +126,12 @@ class Courier(context: Context, private val out: Out) {
     private var toldAt = 0L                 // receiver: when progress was last reported
     private var filePayloadId = 0L
     private var sendIndex = 0
+    private var asking: String? = null      // receiver: endpoint waiting for a yes or no
+    private var approved = false            // receiver: the person said yes to this link
+    private val declined = HashSet<String>()
+    private val expire = Runnable { answer(false, remember = false) }
+    private var mirrored = false            // sender: the receiver reports its count, so draw only that
+    private var beat: Runnable? = null      // receiver: "still saving" while a file is copied
 
     private var wide = false                // the link has reached its fast radio
     private var began = false               // the files have started going to this link
@@ -231,6 +239,29 @@ class Courier(context: Context, private val out: Out) {
         peer = null; auth = null; peerOk = false; linked = false
         wide = false; unhold()
         began = false; openEcho = null; main.removeCallbacks(openGo)
+        mirrored = false; stopBeat(); forgetAsk()
+    }
+
+    private fun forgetAsk() {
+        approved = false
+        main.removeCallbacks(expire)
+        if (asking != null) { asking = null; out.ask(null) }
+    }
+
+    fun answer(yes: Boolean, remember: Boolean = true) {
+        val id = asking ?: return
+        asking = null
+        main.removeCallbacks(expire)
+        out.ask(null)
+        if (yes) {
+            approved = true
+            client.acceptConnection(id, payloads)
+        } else {
+            if (remember) declined.add(id)
+            client.rejectConnection(id)
+            dropLink()
+            out.dropped()
+        }
     }
 
     fun stop() {
@@ -239,6 +270,7 @@ class Courier(context: Context, private val out: Out) {
         advertisingId = null
         files = emptyList()
         clearTransfer()
+        declined.clear()
         client.stopAdvertising()
         client.stopDiscovery()
         client.stopAllEndpoints()
@@ -272,6 +304,7 @@ class Courier(context: Context, private val out: Out) {
         finished = false
         wide = false; unhold()
         began = false; openEcho = null; main.removeCallbacks(openGo)
+        mirrored = false; stopBeat(); forgetAsk()
         hand = null; peer = null; auth = null; peerOk = false
         main.removeCallbacks(redo); target = null; attempts = 0; linked = false
         found.clear(); requested = false; filePayloadId = 0L; sendIndex = 0
@@ -370,8 +403,8 @@ class Courier(context: Context, private val out: Out) {
         mark("asked $attempts")
         redoIn(STALL_MS)
         // The last try asks for nothing special, so wanting speed can never be why a link does not come up.
-        val task = if (attempts < ATTEMPTS) client.requestConnection("ember", id, lifecycle, fast)
-        else client.requestConnection("ember", id, lifecycle)
+        val task = if (attempts < ATTEMPTS) client.requestConnection(Settings.orb(ctx), id, lifecycle, fast)
+        else client.requestConnection(Settings.orb(ctx), id, lifecycle)
         task.addOnFailureListener { e ->
             if (role != Role.SEND || linked) return@addOnFailureListener
             when ((e as? ApiException)?.statusCode) {
@@ -418,6 +451,11 @@ class Courier(context: Context, private val out: Out) {
 
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
             if (role == Role.NONE) { client.rejectConnection(endpointId); return }
+            // Nothing may replace the phone named in an open question, or a yes would go to another one.
+            val pending = asking
+            if (endpointId in declined || (pending != null && pending != endpointId)) {
+                client.rejectConnection(endpointId); return
+            }
             val old = peer
             if (old != null) {
                 // Only an unproven link gives way: a proven one may just be waiting for its fast radio.
@@ -425,16 +463,27 @@ class Courier(context: Context, private val out: Out) {
                 if (old != endpointId) client.disconnectFromEndpoint(old)
                 dropLink()
             }
-            // Receiving is the consent now: putting the orb down means "I am findable", so a phone that picked
-            // this one off its ring is let in. The tap still proves itself; an open link proves nothing.
+            // A fresh tap is consent. Anything else waits for the person to say yes.
             peer = endpointId
             // Optional in this SDK version, and null on many devices. Left null it would short-circuit every
             // message below, so the link would come up and then say nothing at all.
             auth = info.rawAuthenticationToken ?: EMPTY
             mark("knock")
             // The other side has answered. Accepting can take a while, so stop the clock that would tear it down.
-            if (role == Role.SEND) redoIn(ACCEPT_MS) else out.knock()
-            client.acceptConnection(endpointId, payloads)
+            if (role == Role.SEND) {
+                redoIn(ACCEPT_MS)
+                client.acceptConnection(endpointId, payloads)
+                return
+            }
+            out.knock()
+            if (Consent.tapped(SystemClock.elapsedRealtime(), Armed.touches.value, TOUCH_WINDOW_MS)) {
+                client.acceptConnection(endpointId, payloads)
+            } else {
+                asking = endpointId
+                out.ask(info.endpointName.takeUnless { it.isBlank() || it == "ember" } ?: "A nearby phone")
+                main.removeCallbacks(expire)
+                main.postDelayed(expire, ASK_MS)
+            }
         }
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
@@ -447,6 +496,11 @@ class Courier(context: Context, private val out: Out) {
                 // sender — whose own result had succeeded — went on sending into it.
                 if (linked && peerOk) return
                 dropLink()
+                if (role == Role.SEND && result.status.statusCode == ConnectionsStatusCodes.STATUS_CONNECTION_REJECTED) {
+                    main.removeCallbacks(redo)
+                    out.retry("That phone didn't accept.")
+                    return
+                }
                 // The receiver just stays findable: the sender is the one that tries again.
                 if (role == Role.SEND) redoIn(RETRY_MS) else out.dropped()
                 return
@@ -526,7 +580,7 @@ class Courier(context: Context, private val out: Out) {
                             out.progress(sendIndex, update.bytesTransferred, update.totalBytes, now)
                             client.sendPayload(endpointId, Payload.fromBytes(Got.encode(update.bytesTransferred, now)))
                         }
-                    } else {
+                    } else if (!mirrored) {
                         // The sender's own count is what has left this phone, not what has landed. It is still
                         // better than a bar that never moves, and it keeps the stall timer honest while the
                         // receiver is quiet. No timestamp: speed is measured on the receiver's clock alone.
@@ -556,7 +610,10 @@ class Courier(context: Context, private val out: Out) {
             return
         }
         Got.decode(b)?.let {
-            if (role == Role.SEND && peerOk) files.getOrNull(sendIndex)?.let { f -> out.progress(sendIndex, it, f.meta.size, Got.at(b)) }
+            if (role == Role.SEND && peerOk) files.getOrNull(sendIndex)?.let { f ->
+                mirrored = true
+                out.progress(sendIndex, it, f.meta.size, Got.at(b))
+            }
             return
         }
         Ack.decode(b)?.let {
@@ -578,6 +635,12 @@ class Courier(context: Context, private val out: Out) {
                     main.removeCallbacks(openGo)
                     openEcho = null
                     startSending(from)
+                }
+                !peerOk && !approved -> {
+                    // An open link nobody said yes to (it rode in on someone else's tap window).
+                    client.disconnectFromEndpoint(from)
+                    dropLink()
+                    out.dropped()
                 }
                 !peerOk -> {
                     // Somebody chose this phone off their ring. No tap behind it, so nothing to prove.
@@ -687,11 +750,33 @@ class Courier(context: Context, private val out: Out) {
         receivedCount++
         incoming = null; incomingDone = false; incomingId = 0L; meta = null
         if (receivedCount >= s.count) finished = true
+        startBeat(m.size)
         out.received(f, m, s.index, s.bytes)
     }
 
+    /** Copying a big file moves no bytes; repeat the count so the sender's stall timer does not give up. */
+    private fun startBeat(bytes: Long) {
+        stopBeat()
+        val tick = object : Runnable {
+            override fun run() {
+                val to = peer ?: return
+                client.sendPayload(to, Payload.fromBytes(Got.encode(bytes, -1L)))
+                main.postDelayed(this, BEAT_MS)
+            }
+        }
+        beat = tick
+        main.postDelayed(tick, BEAT_MS)
+    }
+
+    private fun stopBeat() {
+        beat?.let { main.removeCallbacks(it) }
+        beat = null
+    }
+
     /** Receiver: file [index] is saved, so the sender may now count it as delivered. */
-    fun saved(index: Int) {
+    fun saved(index: Int, ok: Boolean = true) {
+        stopBeat()
+        if (!ok) return
         peer?.let { client.sendPayload(it, Payload.fromBytes(Ack.encode(index))) }
     }
 
@@ -727,6 +812,8 @@ class Courier(context: Context, private val out: Out) {
         private const val STALL_MS = 12_000L
         private const val ACCEPT_MS = 25_000L
         private const val REPORT_MS = 400L
+        private const val BEAT_MS = 5_000L
+        private const val ASK_MS = 20_000L
         private const val RETRY_MS = 800L
         private const val UPGRADE_MS = 3_000L
 
@@ -735,7 +822,7 @@ class Courier(context: Context, private val out: Out) {
 
         /** A file bigger than this is refused rather than written: nothing here makes one, and a payload that
          *  claims to be is a way to fill the phone's disk. */
-        private const val MAX_FILE = 2L * 1024 * 1024 * 1024
+        const val MAX_FILE = 2L * 1024 * 1024 * 1024
         private const val ATTEMPTS = 3
         private const val NO_PLAY_SERVICES = "Google Play services is missing or out of date."
     }

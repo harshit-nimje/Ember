@@ -388,3 +388,11 @@ object Scale {
         return 2.0.pow(semis / 12.0).toFloat()
     }
 }
+
+/** Who may send, and when a batch is over. */
+object Consent {
+    /** A tap counts as a yes for [window] ms. A [touch] of 0 means there was never one. */
+    fun tapped(now: Long, touch: Long, window: Long): Boolean = touch > 0L && now - touch in 0L..window
+
+    fun lastOfBatch(index: Int, count: Int): Boolean = index + 1 >= count
+}

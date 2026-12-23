@@ -178,6 +178,14 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     private val _trail = MutableStateFlow("")
     val trail: StateFlow<String> = _trail.asStateFlow()
 
+    /** Who is asking to send without a tap; null when nobody is. */
+    private val _asking = MutableStateFlow<String?>(null)
+    val asking: StateFlow<String?> = _asking.asStateFlow()
+
+    override fun ask(who: String?) { _asking.value = who }
+
+    fun answer(yes: Boolean) = courier.answer(yes)
+
     private val courier = Courier(app, this)
     private val meter = SpeedMeter()
 
@@ -448,8 +456,26 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             return
         }
         mode = Mode.SEND
+        dropUnreadable()
         served = items.filter { it.done }.associate { key(it.name) to it.name }
         _owed.value = items.filter { !it.done }.map { it.name }
+    }
+
+    /** Files shared in from another app lose their read grant with the process: drop those and say so. */
+    private fun dropUnreadable() {
+        val app = getApplication<Application>()
+        val saved = files
+        viewModelScope.launch {
+            val gone = withContext(Dispatchers.IO) {
+                saved.filter { f ->
+                    runCatching { app.contentResolver.openFileDescriptor(f.uri, "r")?.use { } ?: error("gone") }.isFailure
+                }
+            }
+            if (gone.isEmpty()) return@launch
+            files = files - gone.toSet()
+            if (_phase.value is Phase.Send) _phase.value = Phase.Send(files)
+            say("Some saved files can't be read now. Pick them again.")
+        }
     }
 
     private fun resting(): Phase = when (mode) {
@@ -478,8 +504,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         viewModelScope.launch {
             val fresh = withContext(Dispatchers.IO) { wanted.mapNotNull { Files.describe(app, it) } }
             if (busy()) return@launch
-            if (fresh.isEmpty()) say("Can't read that one.")
-            else queue(fresh.filter { f -> files.none { it.uri == f.uri } })
+            val fits = fresh.filter { it.meta.size <= Courier.MAX_FILE }
+            if (fits.size < fresh.size) say("Files over 2 GB can't be sent yet.")
+            else if (fresh.isEmpty()) say("Can't read that one.")
+            if (fits.isNotEmpty()) queue(fits.filter { f -> files.none { it.uri == f.uri } })
         }
     }
 
@@ -798,7 +826,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         val uri = withContext(Dispatchers.IO) { Files.save(getApplication<Application>(), file, m) }
         // The file is here, so the sender may count it as delivered — whatever this page happens to be showing
         // by now. Withholding the Ack because the page moved on is what left a sender at 0% until it gave up.
-        if (uri != null) courier.saved(index)
+        courier.saved(index, uri != null)
         // The orb may have been pulled across while this file was being saved: then this is no longer a
         // transfer, and the page must not be replaced by a result nobody asked for.
         val now = _phase.value as? Phase.Moving ?: return
@@ -889,6 +917,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     /** Move the fan on to [next]: same batch, a new link, the page showing which orb is up. */
     private fun advance(next: Target) {
         _at.value = _at.value + 1
+        arrived = 0           // the last phone's count must not trim this phone's queue if it fails
         keep()
         startedAt = SystemClock.elapsedRealtime()
         doneBefore = 0L

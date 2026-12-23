@@ -134,12 +134,14 @@ object Settings {
      */
     fun deviceId(ctx: Context): ByteArray {
         val p = prefs ?: ctx.applicationContext.getSharedPreferences("ember", Context.MODE_PRIVATE)
+        // A new id each day, so the same phone can't be followed by it for longer than that.
+        val today = System.currentTimeMillis() / 86_400_000L
         val saved = p.getString("device", null)
-        if (saved != null && saved.length == 12) {
+        if (saved != null && saved.length == 12 && p.getLong("deviceDay", 0L) == today) {
             return ByteArray(6) { saved.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
         }
         val fresh = ByteArray(6).also { java.security.SecureRandom().nextBytes(it) }
-        p.edit().putString("device", fresh.hex()).apply()
+        p.edit().putString("device", fresh.hex()).putLong("deviceDay", today).apply()
         return fresh
     }
 

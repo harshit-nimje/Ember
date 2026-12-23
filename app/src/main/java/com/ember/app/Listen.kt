@@ -1,5 +1,6 @@
 package com.ember.app
 
+import android.graphics.drawable.Icon
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.google.android.gms.nearby.connection.Payload
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Being findable with the app closed.
@@ -109,6 +112,8 @@ class ListenService : Service() {
     private var saying = ""
     private var batch = 0
     private var shown = false
+    private var moving = false
+    private var awake: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -126,6 +131,11 @@ class ListenService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACCEPT || intent?.action == DECLINE) {
+            courier?.answer(intent.action == ACCEPT)
+            if (courier == null) stopSelf()
+            return START_NOT_STICKY
+        }
         // A foreground service has to be foreground within a few seconds of being asked for, and then it must
         // not stay one: waiting to be tapped is not an event worth a notification. See [quiet].
         foreground("listening · " + Arm.label(this))
@@ -140,6 +150,7 @@ class ListenService : Service() {
         clock?.cancel()
         courier?.stop()
         courier = null
+        moving(false)
         quiet()
         // Only hand the tap back if nobody else is promising it: not the tile, and not the page behind it, which
         // asked this listener to stop precisely so it could advertise under the same name itself.
@@ -164,7 +175,8 @@ class ListenService : Service() {
         clock = scope.launch {
             while (true) {
                 delay(2_000L)
-                if (!Arm.armed(this@ListenService)) { stopSelf(); return@launch }
+                // The window closing must not cut a file that is still arriving.
+                if (!moving && !Arm.armed(this@ListenService)) { stopSelf(); return@launch }
             }
         }
     }
@@ -177,9 +189,12 @@ class ListenService : Service() {
             foreground("a phone is sending", "tap was answered")
         }
 
+        override fun ask(who: String?) = question(who)
+
         override fun delivered(index: Int) = Unit
 
         override fun meta(m: Meta, index: Int, count: Int, bytes: Long) {
+            moving(true)
             saying = m.name
             batch = count
             foreground("receiving " + m.name, if (count > 1) "${index + 1} of $count" else "", 0)
@@ -191,36 +206,41 @@ class ListenService : Service() {
             foreground("receiving " + saying, "$percent%", percent)
         }
 
-        override fun cancelled() = Unit
+        override fun cancelled() = again("cancelled by the sender")
 
-        override fun dropped() = Unit
+        override fun dropped() = moving(false)
 
         override fun received(file: Payload.File, m: Meta, index: Int, bytes: Long) {
-            val where = Files.save(this@ListenService, file, m)
-            // The sender counts a file delivered only when this phone says it has it, and it waits for that
-            // before it calls the batch sent. Without this the listener took the file and never answered: the
-            // sender's bar reached 100% and stayed there for ever, with the file sitting in Downloads.
-            if (where != null) courier?.saved(index)
-            arrived++
-            foreground(
-                if (where != null) "saved " + m.name else "couldn't save " + m.name,
-                if (arrived > 1) "$arrived files" else "",
-            )
-            // "One transfer" means exactly that: the window closes behind the file.
-            if (Arm.mode(this@ListenService) == Arm.ONE_TRANSFER) {
-                Arm.off(this@ListenService)
-                stopSelf()
-                return
-            }
-            // The batch is in: nothing is moving any more, so the notification goes with it. The window the
-            // tile promised is not over though, so the advertisement has to come back — [Courier] stopped it
-            // when the link was proven, and a phone that stopped advertising while its tile says "listening"
-            // is exactly a tap that lands on nobody.
-            if (index + 1 >= batch) {
-                quiet()
-                scope.launch {
+            scope.launch {
+                // Off the main thread: copying a large file here froze the process.
+                val where = withContext(Dispatchers.IO) { Files.save(this@ListenService, file, m) }
+                // The sender counts a file delivered only when this phone says it has it, and it waits for that
+                // before it calls the batch sent. Without this the listener took the file and never answered: the
+                // sender's bar reached 100% and stayed there for ever, with the file sitting in Downloads.
+                courier?.saved(index, where != null)
+                arrived++
+                foreground(
+                    if (where != null) "saved " + m.name else "couldn't save " + m.name,
+                    if (arrived > 1) "$arrived files" else "",
+                )
+                // "One transfer" means exactly that: the window closes behind the file.
+                if (Arm.mode(this@ListenService) == Arm.ONE_TRANSFER && Consent.lastOfBatch(index, batch)) {
                     delay(ADVERTISE_AGAIN_MS)
-                    if (Arm.armed(this@ListenService)) findable()
+                    Arm.off(this@ListenService)
+                    stopSelf()
+                    return@launch
+                }
+                // The batch is in: nothing is moving any more, so the notification goes with it. The window the
+                // tile promised is not over though, so the advertisement has to come back — [Courier] stopped it
+                // when the link was proven, and a phone that stopped advertising while its tile says "listening"
+                // is exactly a tap that lands on nobody.
+                if (Consent.lastOfBatch(index, batch)) {
+                    moving(false)
+                    quiet()
+                    scope.launch {
+                        delay(ADVERTISE_AGAIN_MS)
+                        if (Arm.armed(this@ListenService)) findable()
+                    }
                 }
             }
         }
@@ -230,7 +250,7 @@ class ListenService : Service() {
         override fun peers(list: List<Peer>) = Unit
 
         override fun retry(why: String) {
-            foreground("still listening", why)
+            again(why)
         }
 
         override fun stage(trail: String) = Unit
@@ -240,6 +260,59 @@ class ListenService : Service() {
             Arm.off(this@ListenService)
             stopSelf()
         }
+    }
+
+    /** With no screen, the yes or no is asked in a notification of its own. */
+    private fun question(who: String?) {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (who == null) { manager.cancel(ASK_ID); return }
+        manager.createNotificationChannel(
+            NotificationChannel(ASK_CHANNEL, "requests to send", NotificationManager.IMPORTANCE_HIGH)
+        )
+        fun action(label: String, what: String, code: Int): Notification.Action {
+            val pi = PendingIntent.getService(
+                this, code, Intent(this, ListenService::class.java).setAction(what),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val a = Notification.Action.Builder(null as Icon?, label, pi)
+            if (Build.VERSION.SDK_INT >= 31 && what == ACCEPT) a.setAuthenticationRequired(true)
+            return a.build()
+        }
+        manager.notify(
+            ASK_ID,
+            Notification.Builder(this, ASK_CHANNEL)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle("$who wants to send")
+                .setTimeoutAfter(20_000L)
+                .addAction(action("Accept", ACCEPT, 1))
+                .addAction(action("Decline", DECLINE, 2))
+                .build(),
+        )
+    }
+
+    /** A transfer ended badly: the advertisement was stopped when the link was proven, so bring it back. */
+    private fun again(why: String) {
+        val broke = moving
+        moving(false)
+        foreground("still listening", why)
+        scope.launch {
+            delay(RETRY_AGAIN_MS)
+            if (Arm.armed(this@ListenService)) {
+                findable()
+                if (broke && !moving) quiet()
+            }
+        }
+    }
+
+    /** A foreground service does not keep the CPU awake with the screen off; a wake lock does. */
+    private fun moving(on: Boolean) {
+        moving = on
+        if (on && awake == null) {
+            awake = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ember:listen")
+                .apply { setReferenceCounted(false) }
+        }
+        if (on) awake?.acquire(60 * 60 * 1000L) else awake?.let { if (it.isHeld) it.release() }
     }
 
     /** Findable again after a batch, still under the name the tile promised. */
@@ -295,12 +368,17 @@ class ListenService : Service() {
 
     companion object {
         const val STOP = "com.ember.app.LISTEN_STOP"
+        private const val ACCEPT = "com.ember.app.ACCEPT"
+        private const val DECLINE = "com.ember.app.DECLINE"
+        private const val ASK_CHANNEL = "ask"
+        private const val ASK_ID = 0x1ED
 
         private const val CHANNEL = "listen"
         private const val ID = 0x1EC
 
         /** How long after the last file the advertisement comes back: the last Ack has to leave first. */
         private const val ADVERTISE_AGAIN_MS = 1_500L
+        private const val RETRY_AGAIN_MS = 5_000L
 
         /**
          * Ask for the listener. A refusal is fine: it means the system said no, and nothing is listening.

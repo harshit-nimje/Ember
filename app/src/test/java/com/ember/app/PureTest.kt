@@ -581,4 +581,15 @@ class TrayTest {
         val speeds = mapOf("maya's pixel" to Tray.Run(2_000L, 1_000L))
         assertEquals(listOf(1, 0), Tray.rank(listOf("other", "  Maya's Pixel "), speeds))
     }
+
+    @Test fun aTapIsConsentOnlyWhileFresh() {
+        assertTrue(Consent.tapped(10_000, 5_000, 20_000))
+        assertFalse(Consent.tapped(40_000, 5_000, 20_000))
+        assertFalse(Consent.tapped(10_000, 0, 20_000))
+    }
+
+    @Test fun aBatchEndsOnItsLastFile() {
+        assertFalse(Consent.lastOfBatch(0, 3))
+        assertTrue(Consent.lastOfBatch(2, 3))
+    }
 }
