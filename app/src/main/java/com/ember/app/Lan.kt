@@ -1,0 +1,116 @@
+package com.ember.app
+
+import java.io.*
+import java.net.*
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
+
+/** Same-network road, shared by Android and desktop. Prototype: NOT encrypted. */
+class Lan(
+    private val name: String,
+    private val dir: File,
+    private val peers: (Map<String, InetSocketAddress>) -> Unit,
+    private val ask: (String) -> Boolean,
+    private val log: (String) -> Unit,
+) {
+    private val id = java.util.UUID.randomUUID().toString()
+    private val server = ServerSocket(0)
+    private val udp = MulticastSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(53318)) }
+    private val group = InetAddress.getByName("224.0.0.168")
+    private val seen = ConcurrentHashMap<String, Pair<InetSocketAddress, Long>>()
+    @Volatile private var open = true
+
+    fun start() {
+        dir.mkdirs()
+        @Suppress("DEPRECATION") runCatching { udp.joinGroup(group) }
+        thread(isDaemon = true) {
+            while (open) {
+                val b = "EMBER1|$id|${server.localPort}|$name".toByteArray()
+                for (to in listOf(group, InetAddress.getByName("255.255.255.255")))
+                    runCatching { udp.send(DatagramPacket(b, b.size, to, 53318)) }
+                seen.values.removeIf { System.currentTimeMillis() - it.second > 7000 }
+                publish()
+                Thread.sleep(2000)
+            }
+        }
+        thread(isDaemon = true) {
+            val buf = ByteArray(1024)
+            while (open) runCatching {
+                val p = DatagramPacket(buf, buf.size)
+                udp.receive(p)
+                val m = String(p.data, 0, p.length).split("|", limit = 4)
+                if (m.size == 4 && m[0] == "EMBER1" && m[1] != id) {
+                    seen["${m[3]} (${p.address.hostAddress})"] =
+                        InetSocketAddress(p.address, m[2].toInt()) to System.currentTimeMillis()
+                    publish()
+                }
+            }
+        }
+        thread(isDaemon = true) {
+            while (open) runCatching { val s = server.accept(); thread { receive(s) } }
+        }
+    }
+
+    private fun publish() = peers(seen.mapValues { it.value.first })
+
+    fun close() { open = false; udp.close(); server.close() }
+
+    private fun receive(s: Socket) = s.use {
+        runCatching {
+            s.soTimeout = 60_000
+            val i = DataInputStream(s.getInputStream().buffered())
+            val o = DataOutputStream(s.getOutputStream())
+            val from = i.readUTF()
+            val count = i.readInt()
+            require(count in 1..1000)
+            val yes = ask("$from wants to send $count file(s)")
+            o.writeBoolean(yes); o.flush()
+            if (!yes) return@use
+            repeat(count) {
+                // Never trust a remote file name as a path.
+                val clean = i.readUTF().substringAfterLast('/').substringAfterLast('\\')
+                    .replace(Regex("[<>:\"|?*\\x00-\\x1f]"), "_").trim('.', ' ').ifEmpty { "file" }
+                var left = i.readLong()
+                var out = File(dir, clean)
+                var n = 1
+                while (out.exists()) out = File(dir, "${n++}-$clean")
+                val part = File.createTempFile("ember", ".part", dir)
+                try {
+                    part.outputStream().use { f ->
+                        val buf = ByteArray(1 shl 18)
+                        while (left > 0) {
+                            val r = i.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                            if (r < 0) throw EOFException()
+                            f.write(buf, 0, r); left -= r
+                        }
+                    }
+                    check(part.renameTo(out))
+                } finally { part.delete() }
+                log("Saved ${out.absolutePath}")
+            }
+            o.writeBoolean(true); o.flush()
+        }.onFailure { log("Receive failed: ${it.message}") }
+        Unit
+    }
+
+    class Item(val name: String, val size: Long, val open: () -> InputStream)
+
+    fun send(to: InetSocketAddress, items: List<Item>) = thread {
+        runCatching {
+            Socket().use { s ->
+                s.connect(to, 5000); s.soTimeout = 90_000
+                val o = DataOutputStream(s.getOutputStream().buffered(1 shl 18))
+                val i = DataInputStream(s.getInputStream())
+                o.writeUTF(name); o.writeInt(items.size); o.flush()
+                if (!i.readBoolean()) return@use log("Declined")
+                log("Sending…")
+                for (item in items) {
+                    o.writeUTF(item.name); o.writeLong(item.size)
+                    item.open().use { check(it.copyTo(o, 1 shl 18) == item.size) { "file changed" } }
+                }
+                o.flush()
+                log(if (i.readBoolean()) "Sent" else "Failed")
+            }
+        }.onFailure { log("Send failed: ${it.message}") }
+    }
+}
