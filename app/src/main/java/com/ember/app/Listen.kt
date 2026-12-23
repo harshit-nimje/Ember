@@ -55,10 +55,6 @@ object Arm {
     /** The window the person chose. Read by the settings page as well as the tile. */
     fun mode(ctx: Context): Int = prefs(ctx).getInt(KEY_MODE, TEN_MINUTES).coerceIn(0, 2)
 
-    fun setMode(ctx: Context, v: Int) {
-        prefs(ctx).edit().putInt(KEY_MODE, ((v % 3) + 3) % 3).apply()
-    }
-
     /** True while the tile says this phone is listening and its window has not run out. */
     fun armed(ctx: Context): Boolean {
         val p = prefs(ctx)

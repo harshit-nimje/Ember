@@ -508,13 +508,6 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         syncRadio()
     }
 
-    /** Set the queue aside and go back to no mode at all. */
-    fun clear() {
-        if (busy()) return
-        files = emptyList()
-        setMode(Mode.NEUTRAL)
-    }
-
     /** The reader got an answer (or none) from the phone it touched. Runs on the main thread. */
     fun tapped(reply: ByteArray?) {
         val send = _phase.value as? Phase.Send ?: return
