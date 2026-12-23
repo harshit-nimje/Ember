@@ -112,6 +112,9 @@ The GitHub workflow runs the tests, builds the APK and attaches it to a release 
 The one road that uses the internet: in send mode, **iPhone link** uploads the queue, then the tap hands the iPhone a
 download page. Links die after an hour. 100 MB a file.
 
+The other way: in receive mode, **from iPhone** shows a 6-digit code. The iPhone touches the phone, or types the code
+at the worker's address, picks files, and Android asks before saving. Redeploy the worker after updating.
+
 ```sh
 cd web
 npx wrangler login

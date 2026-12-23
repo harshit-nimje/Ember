@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.google.android.gms.nearby.connection.Payload
@@ -77,6 +78,32 @@ object Files {
             if (Build.VERSION.SDK_INT >= 29) src.asUri()?.let { ctx.contentResolver.delete(it, null, null) }
             else src.asJavaFile()?.delete()
         }
+    }
+
+    /** A downloaded file into Downloads/Ember. False, with nothing left behind, unless all [size] bytes landed. */
+    fun saveStream(ctx: Context, raw: String, size: Long, input: InputStream): Boolean {
+        val name = safeName(raw)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cr = ctx.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                // Without a type, photos would land as unknown files.
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
+                    ?.let { put(MediaStore.Downloads.MIME_TYPE, it) }
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Ember")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val to = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+            val ok = runCatching { cr.openOutputStream(to)!!.use { input.copyTo(it, BUFFER) } == size }.getOrDefault(false)
+            if (ok) cr.update(to, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            else runCatching { cr.delete(to, null, null) }
+            return ok
+        }
+        val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Ember").apply { mkdirs() }
+        val to = unique(dir, name)
+        val ok = runCatching { to.outputStream().use { input.copyTo(it, BUFFER) } == size }.getOrDefault(false)
+        if (!ok) to.delete()
+        return ok
     }
 
     /**

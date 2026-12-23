@@ -2,5 +2,6 @@
   "name": "ember-drop",
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
+  "ratelimits": [{ "name": "CODES", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "ember-drop" }]
 }

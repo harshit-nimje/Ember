@@ -3,10 +3,15 @@ const TTL = 60 * 60 * 1000;          // links die after an hour; the bucket life
 const MAX = 100 * 1024 * 1024;       // shortcut: one request per file (Workers body limit), use multipart for bigger
 
 const QUOTA = 2 * 1024 * 1024 * 1024; // whole bucket: the upload key ships in the APK, so cap the bill
-// shortcut: one list page (1000 objects) and parallel uploads can overshoot; count in a Durable Object if abused
+// shortcut: parallel uploads can overshoot, and this lists the whole bucket; count in a Durable Object if busy
 const full = async (bucket, size) => {
-  const { objects, truncated } = await bucket.list({ prefix: '' });
-  return truncated || objects.reduce((n, o) => n + o.size, size) > QUOTA;
+  let total = size, cursor;
+  do {
+    const page = await bucket.list({ prefix: '', cursor });
+    total += page.objects.reduce((n, o) => n + o.size, 0);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return total > QUOTA;
 };
 
 const esc = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -16,14 +21,112 @@ const IMG = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'ima
 const kindOf = name => IMG[name.split('.').pop().toLowerCase()];
 const say = (text, status) => new Response(text, { status });
 
+// iPhone -> Android. The phone opens an inbox; the iPhone reaches it by tap (URL) or a 6-digit code.
+// A guessed code can only offer files: the phone asks before saving any.
+const INBOX = 10 * 60 * 1000;
+const MAX_FILES = 20;
+const live = (o, ttl) => o && Date.now() - o.uploaded.getTime() < ttl;
+const html = (body, status = 200) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Ember</title>
+<style>:root{color-scheme:light dark}body{font:17px/1.4 Georgia,serif;max-width:30rem;margin:0 auto;padding:3rem 1.5rem}h1{font-weight:300;font-style:italic}input,button{font:inherit;padding:.8rem;margin:.5rem 0;width:100%;box-sizing:border-box}</style><h1>ember</h1>${body}`,
+  { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'" } });
+const codeForm = (note = '', status = 200) => html(`<p>${note || 'Type the code on the Android phone.'}</p><form action="/s"><input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required><button>next</button></form>`, status);
+const sendPage = id => html(`<p>Pick files for the Android phone. 100 MB each.</p><input type="file" id="f" multiple><button id="go">send</button><p id="s"></p><script>
+go.onclick = async () => {
+  const files = [...f.files];
+  if (!files.length || files.length > ${MAX_FILES} || files.some(x => !x.size || x.size > ${MAX})) { s.textContent = 'Pick 1 to ${MAX_FILES} files, each under 100 MB.'; return; }
+  go.disabled = true;
+  try {
+    for (const [i, x] of files.entries()) {
+      s.textContent = 'sending ' + (i + 1) + ' of ' + files.length;
+      if (!(await fetch('/s/${id}/' + i + '/' + encodeURIComponent(x.name), { method: 'PUT', body: x })).ok) throw 0;
+    }
+    if (!(await fetch('/s/${id}/done?count=' + files.length, { method: 'POST' })).ok) throw 0;
+    s.textContent = 'Sent. Accept on the Android phone.';
+  } catch { s.textContent = 'Failed. Try again.'; go.disabled = false; }
+};
+</script>`);
+
+async function inbox(req, env, url) {
+  const path = url.pathname;
+  const keyed = env.UPLOAD_KEY && req.headers.get('x-ember-key') === env.UPLOAD_KEY;
+  const open = async id => live(await env.BUCKET.get(`in/${id}`), INBOX) && !(await env.BUCKET.get(`done/${id}`));
+
+  if (path === '/r' && req.method === 'POST') {
+    if (!keyed) return say('no', 401);
+    const id = crypto.randomUUID().replaceAll('-', '');
+    let code;
+    do code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, '0');
+    while (live(await env.BUCKET.get(`code/${code}`), INBOX));
+    await env.BUCKET.put(`in/${id}`, '1');
+    await env.BUCKET.put(`code/${code}`, id);
+    return Response.json({ id, code }, { status: 201 });
+  }
+  let m = path.match(/^\/r\/([0-9a-f]{32})$/);
+  if (m) {
+    if (!keyed) return say('no', 401);
+    const done = !!(await env.BUCKET.get(`done/${m[1]}`));
+    const files = done ? (await env.BUCKET.list({ prefix: `${m[1]}/` })).objects.map(o => {
+      const [, i, ...rest] = o.key.split('/');
+      return { i: Number(i), name: rest.join('/'), size: o.size };
+    }).sort((a, b) => a.i - b.i) : [];
+    return Response.json({ done, files });
+  }
+  if (req.method === 'GET' && (path === '/' || path === '/s')) {
+    const code = url.searchParams.get('code');
+    if (!code) return codeForm();
+    if (env.CODES && !(await env.CODES.limit({ key: req.headers.get('cf-connecting-ip') || '' })).success)
+      return codeForm('Too many tries. Wait a minute.', 429);
+    const o = /^\d{6}$/.test(code) && await env.BUCKET.get(`code/${code}`);
+    const id = live(o, INBOX) && await o.text();
+    if (!id || !(await open(id))) return codeForm('No phone with that code. Check it and try again.', 404);
+    return Response.redirect(`${url.origin}/s/${id}`, 302);
+  }
+  m = path.match(/^\/s\/([0-9a-f]{32})(?:\/(done|\d{1,2}\/[^/]+))?$/);
+  if (!m) return null;
+  const [, id, rest] = m;
+  if (!(await open(id))) return codeForm('That link has closed. Ask the phone for a new code.', 404);
+  if (!rest) return req.method === 'GET' ? sendPage(id) : say('not allowed', 405);
+  if (rest === 'done') {
+    if (req.method !== 'POST') return say('not allowed', 405);
+    // A retry may have picked fewer files: drop what the earlier try left behind.
+    const count = Number(url.searchParams.get('count'));
+    if (!(count >= 1 && count <= MAX_FILES)) return say('bad count', 400);
+    const have = (await env.BUCKET.list({ prefix: `${id}/` })).objects.map(o => o.key);
+    const stale = have.filter(k => Number(k.split('/')[1]) >= count);
+    if (stale.length) await env.BUCKET.delete(stale);
+    if (new Set(have.map(k => k.split('/')[1]).filter(i => Number(i) < count)).size !== count) return say('missing files', 409);
+    await env.BUCKET.put(`done/${id}`, '1');
+    return say('ok', 201);
+  }
+  if (req.method !== 'PUT') return say('not allowed', 405);
+  const [n, raw] = rest.split('/');
+  let name;
+  try { name = decodeURIComponent(raw); } catch { return say('bad name', 400); }
+  const size = Number(req.headers.get('content-length'));
+  if (Number(n) >= MAX_FILES || name.includes('/')) return say('bad file', 400);
+  if (!(size > 0 && size <= MAX)) return say('too big or empty', 413);
+  if (await full(env.BUCKET, size)) return say('storage full', 429);
+  const old = (await env.BUCKET.list({ prefix: `${id}/${Number(n)}/` })).objects.map(o => o.key);
+  if (old.length) await env.BUCKET.delete(old);
+  await env.BUCKET.put(`${id}/${Number(n)}/${name}`, req.body);
+  return say('ok', 201);
+}
+
 export default {
   async fetch(req, env) {
+    const extra = await inbox(req, env, new URL(req.url));
+    if (extra) return extra;
     const m = new URL(req.url).pathname.match(/^\/(u|d|f)\/([0-9a-f]{32})(?:\/(\d{1,3})\/([^/]+))?$/);
     if (!m) return say('not found', 404);
     const [, kind, id, n, raw] = m;
     let name;
     try { name = raw && decodeURIComponent(raw); } catch { return say('bad name', 400); }
     const fresh = o => Date.now() - o.uploaded.getTime() < TTL;
+    // Files an iPhone sent are for the phone alone: a guessed code must not let anyone read them.
+    if (kind !== 'u' && req.headers.get('x-ember-key') !== env.UPLOAD_KEY && await env.BUCKET.get(`in/${id}`))
+      return say('not found', 404);
 
     if (kind === 'u' && req.method === 'PUT' && name) {
       if (!env.UPLOAD_KEY || req.headers.get('x-ember-key') !== env.UPLOAD_KEY) return say('no', 401);

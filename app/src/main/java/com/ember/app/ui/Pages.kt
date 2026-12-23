@@ -229,7 +229,7 @@ internal fun ModePage(
         // The iPhone handoff: the code works with or without NFC.
         if (mode == Mode.SEND && Settings.iphone) {
             val label = when {
-                iphone?.url != null -> "show code"
+                iphone?.url != null -> "show link"
                 iphone != null -> "uploading ${iphone.percent}% · stop"
                 else -> "iPhone link"
             }
@@ -241,6 +241,9 @@ internal fun ModePage(
                     }
                 }
             }
+        }
+        if (mode == Mode.RECEIVE && Settings.iphone) {
+            FromIphone(nfc, Modifier.align(Alignment.TopEnd).padding(top = 140.dp))   // below the update notice
         }
         Hint(small, Modifier.align(Alignment.BottomStart).padding(bottom = 40.dp))
     }
@@ -546,7 +549,7 @@ private fun Big(text: String) {
 
 /** Lowercase italic in the accent colour, like Still's "begin fresh". */
 @Composable
-private fun Action(text: String, dim: Boolean = false, onClick: () -> Unit) {
+internal fun Action(text: String, dim: Boolean = false, onClick: () -> Unit) {
     val p = LocalPalette.current
     val click by rememberUpdatedState(onClick)
     var down by remember { mutableStateOf(false) }
