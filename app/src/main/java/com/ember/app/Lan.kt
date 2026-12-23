@@ -6,14 +6,14 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /** Someone on this network. [kind] is "pc" or "phone", so the other end draws the right body. */
-class Peer(val name: String, val at: InetSocketAddress, val kind: String)
+class LanPeer(val name: String, val at: InetSocketAddress, val kind: String)
 
 /** Same-network road, shared by Android and desktop. Prototype: NOT encrypted. */
 class Lan(
     private val name: String,
     private val kind: String,
     private val dir: File,
-    private val peers: (Map<String, Peer>) -> Unit,
+    private val peers: (Map<String, LanPeer>) -> Unit,
     private val ask: (String) -> Boolean,
     private val log: (String) -> Unit,
     private val progress: (Float) -> Unit = {},
@@ -23,7 +23,7 @@ class Lan(
     private val port = 53318
     private var udp: MulticastSocket? = null // opened in start(), so a busy port is a message and not a crash
     private val group = InetAddress.getByName("224.0.0.168")
-    private val seen = ConcurrentHashMap<String, Pair<Peer, Long>>()
+    private val seen = ConcurrentHashMap<String, Pair<LanPeer, Long>>()
     @Volatile private var open = true
 
     /**
@@ -90,7 +90,7 @@ class Lan(
                 sock.receive(p)
                 val m = String(p.data, 0, p.length).split("|", limit = 5)
                 if (m.size == 5 && m[0] == "EMBER2" && m[1] != id) {
-                    val peer = Peer(m[4], InetSocketAddress(p.address, m[2].toInt()), m[3])
+                    val peer = LanPeer(m[4], InetSocketAddress(p.address, m[2].toInt()), m[3])
                     seen["${peer.name} (${p.address.hostAddress})"] = peer to System.currentTimeMillis()
                     publish()
                 }

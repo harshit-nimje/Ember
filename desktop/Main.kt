@@ -1,5 +1,5 @@
 import com.ember.app.Lan
-import com.ember.app.Peer
+import com.ember.app.LanPeer
 import java.awt.*
 import java.awt.datatransfer.DataFlavor
 import java.awt.dnd.*
@@ -58,7 +58,7 @@ fun laptop(g: Graphics2D, x: Double, y: Double, u: Double) {
 }
 
 class Stage : JPanel() {
-    var peers = mapOf<String, Peer>()
+    var peers = mapOf<String, LanPeer>()
     var status = "looking for friends…"
     var mood = 0
     var progress: Float? = null
@@ -187,7 +187,7 @@ fun main(args: Array<String>) {
         val stage = Stage()
         if (args.firstOrNull() == "--shot") {
             stage.setSize(440, 620)
-            stage.peers = mapOf("Pixel (demo)" to Peer("Pixel", InetSocketAddress(1), "phone"))
+            stage.peers = mapOf("Pixel (demo)" to LanPeer("Pixel", InetSocketAddress(1), "phone"))
             val img = java.awt.image.BufferedImage(440, 620, java.awt.image.BufferedImage.TYPE_INT_RGB)
             stage.paint(img.createGraphics())
             javax.imageio.ImageIO.write(img, "png", File(args[1]))

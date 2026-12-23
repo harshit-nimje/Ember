@@ -26,7 +26,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ember.app.Lan
-import com.ember.app.Peer
+import com.ember.app.LanPeer
 import java.io.File
 import java.net.InetSocketAddress
 import java.util.concurrent.CompletableFuture
@@ -58,7 +58,7 @@ internal fun LanPage(open: Boolean, onClose: () -> Unit) {
     val p = LocalPalette.current
     val ctx = LocalContext.current
     val main = remember { Handler(Looper.getMainLooper()) }
-    var peers by remember { mutableStateOf<Map<String, Peer>>(emptyMap()) }
+    var peers by remember { mutableStateOf<Map<String, LanPeer>>(emptyMap()) }
     var status by remember { mutableStateOf("looking on this network…") }
     var progress by remember { mutableStateOf<Float?>(null) }
     var question by remember { mutableStateOf<String?>(null) }
