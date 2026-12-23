@@ -14,8 +14,6 @@ import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.BandwidthInfo
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
-import com.google.android.gms.nearby.connection.ConnectionOptions
-import com.google.android.gms.nearby.connection.ConnectionType
 import com.google.android.gms.nearby.connection.ConnectionResolution
 import com.google.android.gms.nearby.connection.ConnectionsStatusCodes
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
@@ -88,8 +86,6 @@ class Courier(context: Context, private val out: Out) {
     private val client = Nearby.getConnectionsClient(ctx)
     private val strategy = Strategy.P2P_POINT_TO_POINT
 
-    /** Let Nearby take over Wi-Fi for speed. BALANCED, the default, often stays on Bluetooth. */
-    private val fast = ConnectionOptions.Builder().setConnectionType(ConnectionType.DISRUPTIVE).build()
     private val main = Handler(Looper.getMainLooper())
 
     /** The last few stages this link reached. Only ever read to explain a failure. */
@@ -176,8 +172,7 @@ class Courier(context: Context, private val out: Out) {
             if (role != Role.RECEIVE) return@afterStop
             client.startAdvertising(
                 name, SERVICE_ID, lifecycle,
-                AdvertisingOptions.Builder().setStrategy(strategy)
-                    .setConnectionType(ConnectionType.DISRUPTIVE).build(),
+                AdvertisingOptions.Builder().setStrategy(strategy).build(),
             ).addOnFailureListener { e ->
                 // Forget the name, or the retry thinks we are already findable and never advertises again.
                 if (role == Role.RECEIVE) { advertisingId = null; radioFailed(e) }
@@ -397,8 +392,8 @@ class Courier(context: Context, private val out: Out) {
         mark("asked $attempts")
         redoIn(STALL_MS)
         // The last try asks for nothing special, so wanting speed can never be why a link does not come up.
-        val task = if (attempts < ATTEMPTS) client.requestConnection(Tag.encode("", Colour.of(ctx), Settings.orb(ctx)), id, lifecycle, fast)
-        else client.requestConnection(Tag.encode("", Colour.of(ctx), Settings.orb(ctx)), id, lifecycle)
+        // Default (BALANCED) options: DISRUPTIVE's radio switch can leave a link "up" that carries nothing.
+        val task = client.requestConnection(Tag.encode("", Colour.of(ctx), Settings.orb(ctx)), id, lifecycle)
         task.addOnFailureListener { e ->
             if (role != Role.SEND || linked) return@addOnFailureListener
             when ((e as? ApiException)?.statusCode) {
@@ -641,6 +636,7 @@ class Courier(context: Context, private val out: Out) {
                     // Somebody chose this phone off their ring. No tap behind it, so nothing to prove.
                     peerOk = true
                     quiet()
+                    mark("open")
                     // Say it back. A sender that is waiting starts its files on this, so a slow phone can no
                     // longer be still reading the OPEN when the first file lands.
                     client.sendPayload(from, Payload.fromBytes(bytesOf(Wire.OPEN.code)))
@@ -682,6 +678,7 @@ class Courier(context: Context, private val out: Out) {
                     out.retry("Couldn't read what was coming.")
                 } else {
                     meta = m
+                    mark("head")
                     out.meta(m, s.index, s.count, s.bytes)
                     // A small file can finish before its own name arrives: the bytes were already whole and
                     // waiting for this, so finish it now instead of waiting for an update that never comes.
