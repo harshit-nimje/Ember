@@ -43,13 +43,16 @@ class Lan(
         // Anything the network throws here is reported, never thrown: on desktop this runs before the window
         // is shown, and on Android it runs on the UI thread, so an exception would look like a dead app.
         val sock = runCatching {
+            // Resolved out here on purpose: inside the socket's apply, `port` is DatagramSocket.getPort(),
+            // which is -1 until connected, and that is what "port out of range:-1" was about.
+            val at = InetSocketAddress(port)
             MulticastSocket(null).apply {
                 reuseAddress = true
-                bind(InetSocketAddress(port))
-                broadcast = true // after bind: without it a send to a broadcast address throws
+                bind(at)
+                broadcast = true
             }
         }.getOrElse {
-            log("No port $port (${it.message}). Is Ember already running?")
+            log("Could not open port $port (${it.message})")
             return
         }
         udp = sock
