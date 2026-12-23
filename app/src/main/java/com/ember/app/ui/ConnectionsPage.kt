@@ -122,7 +122,7 @@ internal fun ConnectionsPage(open: Float, onClose: () -> Unit) {
     }
 }
 
-/** One mascot and its sign. The arms reach or squash to whatever width the name needs. */
+/** One mascot and its sign. */
 @Composable
 private fun Huddler(f: Friend, state: MascotState, i: Int, lean: Float, modifier: Modifier, onHold: () -> Unit) {
     val p = LocalPalette.current
@@ -169,15 +169,12 @@ private fun Huddler(f: Friend, state: MascotState, i: Int, lean: Float, modifier
         val at = Offset(size.width / 2f, size.height * .42f)
         val text = measurer.measure(f.name, style, maxLines = 1, softWrap = false)
         val room = size.width * 1.02f
-        // Longest names shrink the lettering once the arms are fully out.
+        // Longest names shrink the lettering to fit the cell.
         val shrink = minOf(1f, (room - 16.dp.toPx()) / text.size.width)
         val want = (text.size.width * shrink + 16.dp.toPx()).coerceAtLeast(u * .9f)
         val w = want * unroll.value.coerceAtLeast(0f)
-        // 0 = hands squeezed together, 1 = arms stretched as far as they go.
-        val stretch = ((want - u * 1.6f) / (room - u * 1.6f)).coerceIn(0f, 1f)
         val h = text.size.height + 8.dp.toPx()
-        val shake = sin(t * 26f) * stretch * 1.5f.dp.toPx()
-        val sign = at + Offset(shake, u * .95f + sin(t * 2.2f) * u * .06f)
+        val sign = at + Offset(0f, u * .95f + sin(t * 2.2f) * u * .06f)
 
         rotate(lean + sin(t * 1.3f) * 2f, at) {
             buddy(colour, at, u, state, happy, sin(t * 2f) * .5f + .5f, 1f, dark, p.ink, p.accent)
@@ -191,16 +188,13 @@ private fun Huddler(f: Friend, state: MascotState, i: Int, lean: Float, modifier
                 drawText(text, topLeft = sign - Offset(text.size.width / 2f, text.size.height / 2f))
                 drawContext.canvas.restore()
             }
-            for (s in listOf(-1f, 1f)) {
-                val grip = sign + Offset(s * w / 2f, 0f)
-                val shoulder = at + Offset(s * u * .82f, u * .1f)
-                // Short names push the elbows out; long ones pull the arm nearly straight and thin.
-                val elbow = Offset(at.x + s * (u * (1.55f - .6f * stretch) + w * .3f * stretch), at.y + u * (.7f - .25f * stretch))
-                arm(colour, shoulder, grip, elbow, u, stretch, 1f)
-            }
-            if (stretch > .75f) {       // a bead of sweat for the really long ones
-                val q = (t * .7f) % 1f
-                drawCircle(Color(0xFF9AD8FF).copy(alpha = 1f - q), u * .09f, at + Offset(u * 1.05f, -u * .6f + u * .5f * q))
+            // Same short arms however long the name: a wide sign is held nearer its middle.
+            val reach = minOf(w / 2f, u * .85f)
+            for (side in listOf(-1f, 1f)) {
+                hugArm(
+                    colour, at + Offset(side * u * .82f, u * .05f), Offset(sign.x + side * reach, tl.y - u * .03f),   // rest on the top edge, clear of the name
+                    at + Offset(side * u * 1.12f, u * .56f), u,
+                )
             }
         }
     }
