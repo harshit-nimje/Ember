@@ -200,7 +200,7 @@ internal fun Ring(
                     val t = ((link.value - i * .07f) / .55f).coerceIn(0f, 1f)
                     val from = Offset(size.width * .5f, size.height * .5f + orbY)
                     cord(
-                        from, c, Color(d.colour).copy(alpha = .10f + .18f * (1f - t)),
+                        from, gripAt(c, from, u), Color(d.colour).copy(alpha = .10f + .18f * (1f - t)),
                         breath + i * .1f, 3.dp.toPx(), 1.dp.toPx(),
                     )
                     holdWire(Color(d.colour), c, from, u, me.ambientTime)
@@ -217,17 +217,20 @@ internal fun Ring(
             val from = fan.from
             if (from != null) {
                 val phase = flow.value
+                val u = dotPx * .7f
+                // Every cord leaves from the first phone's hands.
+                val hands = gripAt(fan.fromAt, fan.at, u)
                 fan.caught.forEachIndexed { i, d ->
                     val to = dotCentre(dots.indexOf(d), n, size.width, size.height, orbitPx, 0f, orbY)
                     val c = Color(d.colour)
-                    cord(fan.fromAt, to, c.copy(alpha = .10f), phase, 8.dp.toPx(), 5.dp.toPx())
-                    cord(fan.fromAt, to, c.copy(alpha = .55f), phase + i * .1f, 8.dp.toPx(), 1.6f.dp.toPx())
+                    val end = gripAt(to, fan.fromAt, u)
+                    cord(hands, end, c.copy(alpha = .10f), phase, 8.dp.toPx(), 5.dp.toPx())
+                    cord(hands, end, c.copy(alpha = .55f), phase + i * .1f, 8.dp.toPx(), 1.6f.dp.toPx())
                 }
-                cord(fan.fromAt, fan.at, Color(0xFF8E9CFF).copy(alpha = .10f), phase, 7.dp.toPx(), 5.dp.toPx())
-                cord(fan.fromAt, fan.at, Color(0xFF8E9CFF).copy(alpha = .7f), phase, 7.dp.toPx(), 1.6f.dp.toPx())
+                cord(hands, fan.at, Color(0xFF8E9CFF).copy(alpha = .10f), phase, 7.dp.toPx(), 5.dp.toPx())
+                cord(hands, fan.at, Color(0xFF8E9CFF).copy(alpha = .7f), phase, 7.dp.toPx(), 1.6f.dp.toPx())
 
                 // Hands go over the wires: the first one feeds the finger, every caught one holds its end.
-                val u = dotPx * .7f
                 holdWire(Color(from.colour), fan.fromAt, fan.at, u, phase * 6f)
                 fan.caught.forEach { d ->
                     val to = dotCentre(dots.indexOf(d), n, size.width, size.height, orbitPx, 0f, orbY)

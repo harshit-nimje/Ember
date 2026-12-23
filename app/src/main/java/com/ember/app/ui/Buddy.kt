@@ -6,6 +6,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -45,16 +46,34 @@ internal fun DrawScope.arm(c: Color, shoulder: Offset, grip: Offset, bend: Offse
     drawCircle(lerp(c, Color.Black, .25f).copy(alpha = alpha), u * .17f, grip, style = Stroke(u * .04f))
 }
 
-/** Both hands on the wire that leaves [at] toward [toward]. */
+/** Where the two hands meet on the wire: the cord starts here, not behind the face. */
+internal fun gripAt(at: Offset, toward: Offset, u: Float): Offset {
+    val d = toward - at
+    val len = d.getDistance()
+    return if (len < u) at else at + d / len * (u * 1.15f)
+}
+
+/** Two stubby arms growing out of the body, like the ones that hug the files, holding the wire. */
 internal fun DrawScope.holdWire(c: Color, at: Offset, toward: Offset, u: Float, t: Float, alpha: Float = 1f) {
     val d = toward - at
     val len = d.getDistance()
     if (len < u) return
     val dir = d / len
     val side = Offset(-dir.y, dir.x)
-    val tug = kotlin.math.sin(t * 9f) * u * .05f
-    for ((s, far) in listOf(-1f to 1.25f, 1f to 1.65f)) {
-        val grip = at + dir * (u * far + tug)
-        arm(c, at + side * (s * u * .8f), grip, at + side * (s * u) + dir * (u * far * .7f), u, 0f, alpha)
+    val light = lerp(c, Color.White, .25f)
+    val tug = dir * (kotlin.math.sin(t * 9f) * u * .04f)
+    for (s in listOf(-1f, 1f)) {
+        val shoulder = at + side * (s * u * .75f) + dir * (u * .15f)
+        val hand = gripAt(at, toward, u) + side * (s * u * .16f) + tug
+        val bend = at + side * (s * u * 1.05f) + dir * (u * .8f)
+        // Clear at the shoulder so the arm melts into the body.
+        drawPath(
+            limb(shoulder, hand, bend, u * .24f, u * .2f),
+            Brush.linearGradient(
+                0f to c.copy(alpha = 0f), .45f to c.copy(alpha = alpha), 1f to light.copy(alpha = alpha),
+                start = shoulder, end = hand,
+            ),
+        )
     }
 }
+
