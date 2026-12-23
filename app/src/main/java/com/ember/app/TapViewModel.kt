@@ -100,26 +100,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
      */
     class Target(val id: String, val name: String, val colour: Int, val endpointId: String)
 
-    /** The orbs this batch is being handed to, in order. Empty for an ordinary one-phone send. */
-    private val _queue = MutableStateFlow<List<Target>>(emptyList())
-    val queue: StateFlow<List<Target>> = _queue.asStateFlow()
-
-    /** Which of [queue] is being served right now. */
-    private val _at = MutableStateFlow(0)
-    val at: StateFlow<Int> = _at.asStateFlow()
-
-    /**
-     * Names this batch still owes, from a queue that outlived the app. Shown on the page as a line, never drawn
-     * as an orb: the endpoint that would have carried the bytes died with the process that knew it.
-     */
-    private val _owed = MutableStateFlow<List<String>>(emptyList())
-    val owed: StateFlow<List<String>> = _owed.asStateFlow()
-
-    /** Names that already have this batch, keyed case-folded: a fan skips them instead of sending twice. */
-    private var served: Map<String, String> = emptyMap()
-
-    /** Phones of this fan that stalled or let go mid-batch. Owed the batch, but not by this fan. */
-    private val skipped = mutableSetOf<String>()
+    /** The orbs this batch is being handed to, who has it and who is owed. See [FanQueue]. */
+    private val fan = FanQueue()
+    val queue: StateFlow<List<Target>> = fan.queue
+    val at: StateFlow<Int> = fan.at
+    val owed: StateFlow<List<String>> = fan.owed
 
     /** Between abandoning one phone and asking the next: anything the dying link still says is ignored. */
     private var leaving = false
@@ -393,18 +378,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     /** Nothing is on its way to a fan of orbs any more. */
     private fun clearQueue() {
-        if (_queue.value.isNotEmpty() || _at.value != 0) {
-            _queue.value = emptyList()
-            _at.value = 0
-        }
-        served = emptyMap()
-        skipped.clear()
+        fan.clear()
         leaving = false
-        _owed.value = emptyList()
-        keep()
     }
 
-    private fun names(): List<String> = _queue.value.map { it.name }
+    private fun names(): List<String> = fan.names
 
     // ---- what the phone remembers ------------------------------------------------------------------
 
@@ -414,10 +392,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
      * Only a fan queue is kept — an ordinary one-phone batch is not something a restart should resurrect.
      */
     private fun keep() {
-        val live = _queue.value
-        val items =
-            if (live.isNotEmpty()) live.mapIndexed { i, t -> Tray.Item(t.name, t.colour, i < _at.value && t.id !in skipped) }
-            else _owed.value.map { Tray.Item(it, 0, false) } + served.values.map { Tray.Item(it, 0, true) }
+        val items = fan.items()
         if (items.isEmpty() || files.isEmpty()) {
             wipe()
             return
@@ -457,8 +432,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         }
         mode = Mode.SEND
         dropUnreadable()
-        served = items.filter { it.done }.associate { key(it.name) to it.name }
-        _owed.value = items.filter { !it.done }.map { it.name }
+        fan.restore(items)
     }
 
     /** Files shared in from another app lose their read grant with the process: drop those and say so. */
@@ -581,9 +555,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     fun linkAll(ps: List<Peer>) {
         val send = _phase.value as? Phase.Send ?: return
         if (busy()) return
-        // A phone that already has this batch is not asked for it twice — the only thing that survives a
-        // restart about a phone is the name it goes by, so that is what the ledger is matched on.
-        val unique = ps.distinctBy { it.id }.filter { it.name.isBlank() || key(it.name) !in served }
+        // A phone that already has this batch is not asked for it twice. Matched on its public id (which rotates
+        // daily), not its name: two phones of one model share a name.
+        val unique = ps.distinctBy { it.id }.filter { !fan.has(it.id) }
         if (unique.isEmpty()) {
             if (ps.isNotEmpty()) say("Those orbs already have this batch.")
             return
@@ -595,8 +569,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         // [skipTarget]) and comes last next time.
         val ordered = Tray.rank(unique.map { it.name }, speeds).map { unique[it] }
         val q = ordered.map { Target(it.id, it.name.ifEmpty { "a phone" }, it.colour, it.endpointId) }
-        _queue.value = q
-        _at.value = 0
+        fan.start(q)
         keep()
         _phase.value = Phase.Linking(true, send.files)
         startTimeout()
@@ -772,7 +745,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         // The receiver adds each file's size as it lands; the sender never did, so file 2's progress used to
         // start again from zero. Every file starts where the ones before it ended.
         doneBefore = Batch.before(files.map { it.meta.size }, index)
-        val moving = Phase.Moving(true, index, count, name, doneBefore, total, meter.bytesPerSec, names(), _at.value)
+        val moving = Phase.Moving(true, index, count, name, doneBefore, total, meter.bytesPerSec, names(), fan.at.value)
         _phase.value = moving
         if (index == 0) Live.begin(getApplication())
         live(moving)
@@ -788,7 +761,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             doneBefore = 0L
             total = bytes
         }
-        val moving = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec, names(), _at.value)
+        val moving = Phase.Moving(false, index, count, m.name, doneBefore, total, meter.bytesPerSec, names(), fan.at.value)
         _phase.value = moving
         if (index == 0) Live.begin(getApplication())
         live(moving)
@@ -872,22 +845,20 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         timeout?.cancel()
         if (leaving) return      // this link was already abandoned; its last word cannot move the queue
         // What this phone managed, so the next fan can start with the one that keeps up.
-        measure(_queue.value.getOrNull(_at.value)?.name, total, SystemClock.elapsedRealtime() - startedAt)
+        measure(fan.current?.name, total, SystemClock.elapsedRealtime() - startedAt)
 
         // The next orb of the fan: same batch, a new link. One link at a time is the radio's own rule, so the
         // queue moves on only once this phone has every byte. The page keeps the queue, so the beat between
         // two phones reads as a queue and not as a stall.
-        val next = _queue.value.getOrNull(_at.value + 1)
+        val next = fan.next
         if (next != null) { advance(next); return }
 
         // A phone that stalled is still owed the batch: say so instead of claiming the whole fan is done.
-        if (skipped.isNotEmpty()) {
-            _owed.value = _queue.value.filter { it.id in skipped }.map { it.name }
-            _queue.value = emptyList()
-            _at.value = 0
+        val left = fan.finish()
+        if (left.isNotEmpty()) {
             keep()
-            say("Still owed to " + _owed.value.joinToString(", ") + ".")
-        } else clearQueue()
+            say("Still owed to " + left.joinToString(", ") + ".")
+        }
         val secs = (SystemClock.elapsedRealtime() - startedAt) / 1000.0
         val mime = files.firstOrNull()?.meta?.mime ?: "application/octet-stream"
         val done = Phase.Done(
@@ -916,7 +887,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     /** Move the fan on to [next]: same batch, a new link, the page showing which orb is up. */
     private fun advance(next: Target) {
-        _at.value = _at.value + 1
+        fan.advance()
         arrived = 0           // the last phone's count must not trim this phone's queue if it fails
         keep()
         startedAt = SystemClock.elapsedRealtime()
@@ -932,7 +903,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             total = total,
             speed = 0.0,
             targets = names(),
-            at = _at.value,
+            at = fan.at.value,
         )
         viewModelScope.launch {
             delay(NEXT_MS)          // let the finished link go before asking for the next one
@@ -948,12 +919,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
      */
     private fun skipTarget(why: String) {
         if (leaving) return
-        val q = _queue.value
-        val cur = q.getOrNull(_at.value)
-        val next = q.getOrNull(_at.value + 1)
+        val cur = fan.current
+        val next = fan.next
         if (cur == null || next == null) { failedAttempt(why); return }
         leaving = true
-        skipped += cur.id
+        fan.skip()
         // Measured as slow, so the next fan asks it last. Any real transfer beats this mark.
         measure(cur.name, 1L, SLOW_MARK_MS)
         courier.dropPeer()      // silence the link this fan was on before the next one is asked
@@ -981,7 +951,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         // Say it even when idle: a radio that never starts otherwise looks like an empty room.
         if (!attempting) { say(why); rearm(); return }
         // A fan with phones left in it: one phone letting go is not the batch failing.
-        if (_queue.value.size > _at.value + 1) skipTarget(why) else failedAttempt(why)
+        if (fan.next != null) skipTarget(why) else failedAttempt(why)
     }
 
     override fun stage(trail: String) { _trail.value = trail }
