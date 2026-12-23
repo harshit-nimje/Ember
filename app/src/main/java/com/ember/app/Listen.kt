@@ -13,7 +13,6 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
-import com.google.android.gms.nearby.connection.Payload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -202,7 +201,7 @@ class ListenService : Service() {
 
         override fun dropped() = moving(false)
 
-        override fun received(file: Payload.File, m: Meta, index: Int, bytes: Long) {
+        override fun received(file: Arrived, m: Meta, index: Int, bytes: Long) {
             scope.launch {
                 // Off the main thread: copying a large file here froze the process.
                 val where = withContext(Dispatchers.IO) { Files.save(this@ListenService, file, m) }

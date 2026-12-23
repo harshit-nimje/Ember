@@ -447,7 +447,7 @@ internal fun DonePage(d: Phase.Done, onOpen: () -> Unit, onAgain: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         Reveal(900) {
             Text(
-                Fmt.summary(d.bytes, d.seconds), color = p.ink.copy(alpha = .38f),
+                Fmt.summary(d.bytes, d.seconds) + if (d.road.isEmpty()) "" else "\n" + d.road, color = p.ink.copy(alpha = .38f),
                 fontFamily = Type.serif(350), fontWeight = FontWeight(350), fontSize = 17.sp,
                 style = TextStyle(fontFeatureSettings = "tnum"),
             )

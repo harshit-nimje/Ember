@@ -44,6 +44,12 @@ object Access {
         radio().all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
 }
 
+/** A file that has landed: from Nearby ([payload]) or from our own Wi-Fi Direct socket ([file]). */
+class Arrived(val payload: Payload.File? = null, val file: File? = null) {
+    fun uri(): Uri? = file?.let { Uri.fromFile(it) } ?: payload?.asUri()
+    fun javaFile(): File? = file ?: payload?.asJavaFile()
+}
+
 object Files {
 
     /** Name, size and type of something the person picked or shared, or null if it can't be read. */
@@ -73,10 +79,11 @@ object Files {
     }
 
     /** Removes Nearby's temporary copy of a file that will never be saved. */
-    fun discard(ctx: Context, src: Payload.File) {
+    fun discard(ctx: Context, src: Arrived) {
+        src.file?.let { it.delete(); return }
         runCatching {
-            if (Build.VERSION.SDK_INT >= 29) src.asUri()?.let { ctx.contentResolver.delete(it, null, null) }
-            else src.asJavaFile()?.delete()
+            if (Build.VERSION.SDK_INT >= 29) src.uri()?.let { ctx.contentResolver.delete(it, null, null) }
+            else src.javaFile()?.delete()
         }
     }
 
@@ -111,7 +118,11 @@ object Files {
      * Android 10+ goes through MediaStore, so no storage permission is needed. Android 8-9 writes to the app's
      * own Downloads folder, which is also permission-free, but the file can't be opened from the app there.
      */
-    fun save(ctx: Context, src: Payload.File, meta: Meta): Uri? {
+    fun save(ctx: Context, src: Arrived, meta: Meta): Uri? =
+        // Our own temporary copy goes whether or not the save worked.
+        copyOut(ctx, src, meta).also { src.file?.delete() }
+
+    private fun copyOut(ctx: Context, src: Arrived, meta: Meta): Uri? {
         val cr = ctx.contentResolver
         // The name came off the wire. [Meta] already keeps only the last path segment, but a name is what turns
         // into a path below on Android 8-9, so it is cleaned again here: no separators, no leading dots, no
@@ -119,7 +130,7 @@ object Files {
         val name = safeName(meta.name)
         return try {
             if (Build.VERSION.SDK_INT >= 29) {
-                val from = src.asUri() ?: return null
+                val from = src.uri() ?: return null
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, name)
                     put(MediaStore.Downloads.MIME_TYPE, meta.mime)
@@ -143,10 +154,11 @@ object Files {
                 // A copy that failed must not leave a hidden half-written row behind, taking up space.
                 if (!copied) { runCatching { cr.delete(to, null, null) }; return null }
                 cr.update(to, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-                runCatching { cr.delete(from, null, null) }   // Nearby's temporary copy
+                // The temporary copy: our own file, or Nearby's.
+                if (src.file != null) src.file.delete() else runCatching { cr.delete(from, null, null) }
                 to
             } else {
-                val from = src.asJavaFile() ?: return null
+                val from = src.javaFile() ?: return null
                 val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Ember").apply { mkdirs() }
                 val to = unique(dir, name)
                 // Belt and braces: whatever the name turned into, it stays inside the folder it was meant for.
