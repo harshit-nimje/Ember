@@ -6,7 +6,6 @@ import android.nfc.NfcAdapter
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.google.android.gms.nearby.connection.Payload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -62,6 +61,8 @@ sealed interface Phase {
         val seconds: Double,
         val where: Uri?,
         val mime: String,
+        /** What carried it, so a slow send says why. */
+        val road: String = "",
     ) : Phase
 
     /** A dead end only: something the person has to change. [files] is kept so "again" can resume. */
@@ -772,7 +773,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         live(next)
     }
 
-    override fun received(file: Payload.File, m: Meta, index: Int, bytes: Long) {
+    override fun received(file: Arrived, m: Meta, index: Int, bytes: Long) {
         doneBefore += m.size
         // Saving a big last file takes a while and moves no bytes: that is not a stall.
         if (index + 1 >= ((_phase.value as? Phase.Moving)?.count ?: 0)) timeout?.cancel()
@@ -784,7 +785,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
 
     private val saves = Mutex()
 
-    private suspend fun finishFile(file: Payload.File, m: Meta, index: Int) {
+    private suspend fun finishFile(file: Arrived, m: Meta, index: Int) {
         // Saving a large file moves no bytes, and it can take longer than the stall timer allows. It is not a
         // stall: hold the clock while the copy runs.
         timeout?.cancel()
@@ -815,6 +816,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
                 seconds = secs,
                 where = if (count == 1) uri else null,
                 mime = m.mime,
+                road = courier.road,
             )
             Live.end()
             // Not at once: the last Ack may still be on its way to the sender.
@@ -862,6 +864,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
             seconds = secs,
             where = null,
             mime = mime,
+            road = courier.road,
         )
         _phase.value = done
         Live.end()
@@ -947,7 +950,11 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         if (fan.next != null) skipTarget(why) else failedAttempt(why)
     }
 
-    override fun stage(trail: String) { _trail.value = trail }
+    override fun stage(trail: String) {
+        _trail.value = trail
+        // Every step the radio takes is bounded, so progress between them restarts the link clock.
+        if (trail.isNotEmpty() && _phase.value is Phase.Linking) startTimeout()
+    }
 
     override fun failed(why: String) {
         timeout?.cancel()
