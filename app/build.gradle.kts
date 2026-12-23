@@ -22,8 +22,8 @@ android {
         applicationId = "com.ember.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 45
-        versionName = "2.2.1"
+        versionCode = 46
+        versionName = "2.2.2"
 
         // The iPhone drop. Empty without the two variables, and the app says so instead of uploading.
         buildConfigField("String", "LINK_BASE", "\"${System.getenv("EMBER_LINK_BASE").orEmpty()}\"")
