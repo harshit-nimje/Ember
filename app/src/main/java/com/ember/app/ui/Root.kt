@@ -280,6 +280,26 @@ fun Root(vm: TapViewModel) {
     }
     BackHandler(enabled = sheetWanted || sheet > 0f) { sheetWanted = false }
 
+    // The same again from the right, for connections.
+    var friends by remember { mutableFloatStateOf(0f) }
+    var friendsWanted by remember { mutableStateOf(false) }
+    LaunchedEffect(friendsWanted, sheetHeld) {
+        if (sheetHeld) return@LaunchedEffect
+        val to = if (friendsWanted) 1f else 0f
+        val from = friends
+        if (from == to) return@LaunchedEffect
+        val start = withFrameNanos { it }
+        while (true) {
+            val t = ((withFrameNanos { it } - start) / 1_000_000f) / 340f
+            friends = from + (to - from) * Soft.transform(t.coerceIn(0f, 1f))
+            if (t >= 1f) break
+        }
+        friends = to
+    }
+    // Where the orb has been pushed (right is positive), and how much of it is covered.
+    val side = sheet - friends
+    val cover = (sheet + friends).coerceAtMost(1f)
+
     // ---- the stage: heat, the orb, the bloom ----------------------------------------------------------
 
     val heatTarget = (phase as? Phase.Moving)?.let { Heat.of(it.speed) } ?: 0f
@@ -385,7 +405,7 @@ fun Root(vm: TapViewModel) {
                 val glow = if (sad != null) lerp(tint, Color(0xFF7C7C86), .65f) else tint
                 // The orb is pushed aside by the page coming in from the left: it travels right by the same
                 // fraction of the width the sheet has travelled, and fades as the sheet covers it.
-                val at = Offset(size.width * .5f + sheet * size.width * .42f, size.height * .5f + drawnY)
+                val at = Offset(size.width * .5f + side * size.width * .42f, size.height * .5f + drawnY)
 
                 drawRect(lerp(p.paper, p.warm, heat * .85f))
                 drawRect(
@@ -419,7 +439,7 @@ fun Root(vm: TapViewModel) {
                             c = glow,
                             anchor = at,
                             r = r,
-                            alpha = orbAlpha * (1f - sheet),
+                            alpha = orbAlpha * (1f - cover),
                             breath = b,
                             state = mascot,
                             mood = mood,
@@ -481,7 +501,7 @@ fun Root(vm: TapViewModel) {
     ) {
         // Subtle whispered thought drifting quietly near the mascot (never loud or cluttered)
         val thought = mascot.thought
-        val tAlpha = mascot.thoughtAlpha.value * (1f - sheet)
+        val tAlpha = mascot.thoughtAlpha.value * (1f - cover)
         if (thought != null && tAlpha > 0.01f && phase !is Phase.Moving && phase !is Phase.NeedAccess) {
             val thoughtOffsetY = if (sendFiles.isNotEmpty()) 64.dp else (-78).dp
             Text(
@@ -493,7 +513,7 @@ fun Root(vm: TapViewModel) {
                 modifier = Modifier
                     .align(Alignment.Center)
                     .offset {
-                        val rx = (sheet * pageW * .42f + with(density) { mascot.roamX.value.dp.toPx() }).roundToInt()
+                        val rx = (side * pageW * .42f + with(density) { mascot.roamX.value.dp.toPx() }).roundToInt()
                         val ry = (drawnY + with(density) { (thoughtOffsetY + mascot.roamY.value.dp - 4.dp * tAlpha).toPx() }).roundToInt()
                         IntOffset(rx, ry)
                     }
@@ -505,14 +525,14 @@ fun Root(vm: TapViewModel) {
         if (sendFiles.size > 5 && phase is Phase.Send) {
             Text(
                 "+${sendFiles.size - 5}",
-                color = p.accent.copy(alpha = 0.72f * (1f - sheet)),
+                color = p.accent.copy(alpha = 0.72f * (1f - cover)),
                 fontFamily = Type.serif(400, italic = true),
                 fontStyle = FontStyle.Italic,
                 fontSize = 12.sp,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .offset {
-                        val rx = (sheet * pageW * .42f + with(density) { (mascot.roamX.value.dp + 38.dp).toPx() }).roundToInt()
+                        val rx = (side * pageW * .42f + with(density) { (mascot.roamX.value.dp + 38.dp).toPx() }).roundToInt()
                         val ry = (drawnY + with(density) { (mascot.roamY.value.dp - 118.dp).toPx() }).roundToInt()
                         IntOffset(rx, ry)
                     },
@@ -533,8 +553,8 @@ fun Root(vm: TapViewModel) {
             // The ring travels with the orb, so pulling the sheet in takes the whole room with it.
             Box(
                 Modifier.fillMaxSize().graphicsLayer {
-                    translationX = sheet * pageW * .42f
-                    alpha = 1f - sheet
+                    translationX = side * pageW * .42f
+                    alpha = 1f - cover
                 }
             ) {
                 Ring(
@@ -554,7 +574,7 @@ fun Root(vm: TapViewModel) {
         Box(
             Modifier
                 .align(Alignment.Center)
-                .offset { IntOffset((sheet * pageW * .42f).roundToInt(), drawnY.roundToInt()) }
+                .offset { IntOffset((side * pageW * .42f).roundToInt(), drawnY.roundToInt()) }
                 .size(OrbTarget)
                 // Dragging the orb and tapping the ring are gestures a screen reader can't make: offer both as actions.
                 .semantics {
@@ -563,6 +583,7 @@ fun Root(vm: TapViewModel) {
                         CustomAccessibilityAction("Send files") { vm.setMode(Mode.SEND); pick.launch(arrayOf("*/*")); true },
                         CustomAccessibilityAction("Receive") { vm.setMode(Mode.RECEIVE); true },
                         CustomAccessibilityAction("Stop") { vm.setMode(Mode.NEUTRAL); true },
+                        CustomAccessibilityAction("Connections") { friendsWanted = true; true },
                     ) + peers.map { peer ->
                         CustomAccessibilityAction("Send to " + peer.name.ifEmpty { "a nearby phone" }) { vm.link(peer); true }
                     }
@@ -606,14 +627,20 @@ fun Root(vm: TapViewModel) {
                 // drag that is not mostly sideways is left for the orb's own vertical drag to take.
                 .pointerInput(movable) {
                     if (!movable) return@pointerInput
+                    val release = {
+                        sheetHeld = false
+                        sheetWanted = sheet > .35f
+                        friendsWanted = friends > .35f
+                    }
                     detectHorizontalDragGestures(
                         onDragStart = { sheetHeld = true },
-                        onHorizontalDrag = { _, dx -> sheet = (sheet + dx / pageW).coerceIn(0f, 1f) },
-                        onDragEnd = {
-                            sheetHeld = false
-                            sheetWanted = sheet > .35f
+                        onHorizontalDrag = { _, dx ->
+                            val next = (sheet - friends + dx / pageW).coerceIn(-1f, 1f)
+                            sheet = next.coerceAtLeast(0f)
+                            friends = (-next).coerceAtLeast(0f)
                         },
-                        onDragCancel = { sheetHeld = false; sheetWanted = sheet > .35f },
+                        onDragEnd = release,
+                        onDragCancel = release,
                     )
                 }
         )
@@ -678,6 +705,7 @@ fun Root(vm: TapViewModel) {
         // The page behind the orb. Composed only while some of it is on screen, and sliding on the very value
         // the finger wrote, so a swipe that is let go early goes back without a jump.
         SettingsSheet(open = sheet, onClose = { sheetWanted = false }, vm = vm)
+        ConnectionsPage(open = friends, onClose = { friendsWanted = false })
 
         // The build and what it can see, in the corner. Small enough to ignore, exact enough to end an argument
         // about which version is installed and whether discovery is finding anything.
@@ -762,34 +790,6 @@ private fun openNfcSettings(ctx: Context) {
     runCatching {
         ctx.startActivity(Intent(PhoneSettings.ACTION_NFC_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
-}
-
-/** A glow, a core lit from the upper left, and a hairline ring that widens as it breathes. */
-internal fun DrawScope.orb(c: Color, at: Offset, r: Float, a: Float, b: Float) {
-    if (r <= 1f) return
-    drawCircle(
-        Brush.radialGradient(
-            listOf(c.copy(alpha = a * (.42f + .2f * b)), c.copy(alpha = a * .12f), Color.Transparent),
-            center = at, radius = r * 1.9f,
-        ),
-        radius = r * 1.9f, center = at,
-    )
-    val core = r * .34f
-    drawCircle(
-        Brush.radialGradient(
-            listOf(
-                lerp(c, Color.White, .65f).copy(alpha = a),
-                c.copy(alpha = a),
-                lerp(c, Color.Black, .18f).copy(alpha = a),
-            ),
-            center = at + Offset(-core * .35f, -core * .4f), radius = core * 1.6f,
-        ),
-        radius = core, center = at,
-    )
-    drawCircle(
-        c.copy(alpha = a * (.30f - .18f * b)),
-        radius = core * (1.45f + .2f * b), center = at, style = Stroke(width = 1.dp.toPx()),
-    )
 }
 
 // =====================================================================================================
