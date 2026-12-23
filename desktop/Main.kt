@@ -14,6 +14,9 @@ import kotlin.math.*
 
 val PAPER = Color(0x07080A); val INK = Color(0xE8EAEE); val EMBER = Color(0xFF8A4C)
 
+/** java.awt.Color has no copy(); this is the same idea. */
+fun Color.a(alpha: Float) = Color(red, green, blue, (alpha * 255).roundToInt())
+
 /** Ember's body, same curves as the phone's. [mood]: 0 idle, 1 happy, -1 sad. */
 fun mascot(g: Graphics2D, x: Double, y: Double, u: Double, t: Double, mood: Int) {
     val breath = sin(t * 2.2)
@@ -153,11 +156,11 @@ class Stage : JPanel() {
         mascot(g, cx, cy, 72.0, t, mood)
         progress?.let { f ->
             g.stroke = BasicStroke(2.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-            g.color = EMBER.copy(alpha = .18f)
+            g.color = EMBER.a(.18f)
             g.draw(Arc2D.Double(cx - 86, cy - 86, 172.0, 172.0, 90.0, -360.0, Arc2D.OPEN))
             g.color = EMBER
             g.draw(Arc2D.Double(cx - 86, cy - 86, 172.0, 172.0, 90.0, -360.0 * shownProgress.coerceIn(0.0, 1.0), Arc2D.OPEN))
-            text(g, "${(f * 100).roundToInt()}%", cx, cy + 116, 12, INK.copy(alpha = .55f))
+            text(g, "${(f * 100).roundToInt()}%", cx, cy + 116, 12, INK.a(.55f))
         }
         text(g, status, cx, height - 62.0, 15, INK)
         text(g, "drop files on a friend, or click one", cx, height - 36.0, 12, Color(0x777B85))
