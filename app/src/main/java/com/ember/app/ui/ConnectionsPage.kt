@@ -41,7 +41,7 @@ import kotlin.math.sin
 
 /** Slides in from the right: everyone this phone has swapped files with, huddled together. */
 @Composable
-internal fun ConnectionsPage(open: Float, onClose: () -> Unit) {
+internal fun ConnectionsPage(open: Float, onClose: () -> Unit, all: List<Friend> = Friends.all) {
     if (open <= 0f) return
     val p = LocalPalette.current
     val ctx = LocalContext.current
@@ -72,7 +72,6 @@ internal fun ConnectionsPage(open: Float, onClose: () -> Unit) {
             fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 16.sp,
             modifier = Modifier.padding(start = 12.dp, top = 76.dp, bottom = 24.dp),
         )
-        val all = Friends.all
         if (all.isEmpty()) {
             Text(
                 "nobody here yet. send someone something.", color = p.ink.copy(alpha = .5f),

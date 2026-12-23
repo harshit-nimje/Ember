@@ -49,11 +49,21 @@ object Settings {
     var phoneSaving by mutableStateOf(false)
         private set
 
+    /** Whether the welcome tour has been finished or skipped. */
+    var toured by mutableStateOf(false)
+        private set
+
+    fun finishTour() {
+        toured = true
+        prefs?.edit()?.putBoolean("toured", true)?.apply()
+    }
+
     private var prefs: SharedPreferences? = null
 
     fun init(application: Application) {
         val p = application.getSharedPreferences("ember", Context.MODE_PRIVATE)
         prefs = p
+        toured = p.getBoolean("toured", false)
         theme = p.getInt("theme", 0).coerceIn(0, 2)
         saving = p.getBoolean("saving", false)
         follow = p.getBoolean("follow", true)

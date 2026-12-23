@@ -615,6 +615,9 @@ fun Root(vm: TapViewModel) {
         SettingsSheet(open = sheet, onClose = { sideWanted = 0 }, vm = vm)
         ConnectionsPage(open = friends, onClose = { sideWanted = 0 })
 
+        // Not over a share that opened the app: that person came to send something.
+        if (!Settings.toured && (phase is Phase.Neutral || phase is Phase.NeedAccess)) Tour(vm)
+
         asking?.let { who ->
             Column(
                 Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 180.dp),
