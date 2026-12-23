@@ -34,7 +34,7 @@ class LanActivity : Activity() {
         })
         lock = getSystemService(WifiManager::class.java).createMulticastLock("ember").apply { acquire() }
         var shown = emptySet<String>()
-        lan = Lan(Build.MODEL, getExternalFilesDir("lan")!!, { p -> runOnUiThread {
+        lan = runCatching { Lan(Build.MODEL, getExternalFilesDir("lan")!!, { p -> runOnUiThread {
             if (p.keys != shown) {
                 shown = p.keys.toSet(); list.removeAllViews()
                 p.forEach { (label, at) -> list.addView(Button(this).apply {
@@ -54,7 +54,9 @@ class LanActivity : Activity() {
                     .setNegativeButton("No") { _, _ -> answer.complete(false) }.show()
             }
             runCatching { answer.get(60, TimeUnit.SECONDS) }.getOrDefault(false)
-        }, { m -> runOnUiThread { status.text = m } }).also { it.start() }
+        }, { m -> runOnUiThread { status.text = m } }) }
+            .onFailure { status.text = "lan: ${it.message}" }.getOrNull()
+        runCatching { lan?.start() }.onFailure { status.text = "lan: ${it.message}" }
     }
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {

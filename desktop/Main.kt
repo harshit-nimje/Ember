@@ -103,30 +103,64 @@ class Stage : JPanel() {
     }
 }
 
-fun main(args: Array<String>) = SwingUtilities.invokeLater {
-    val stage = Stage()
-    if (args.firstOrNull() == "--shot") {
-        stage.setSize(440, 620)
-        stage.peers = mapOf("Pixel (demo)" to InetSocketAddress(1))
-        val img = java.awt.image.BufferedImage(440, 620, java.awt.image.BufferedImage.TYPE_INT_RGB)
-        stage.paint(img.createGraphics())
-        javax.imageio.ImageIO.write(img, "png", File(args[1]))
-        kotlin.system.exitProcess(0)
+fun main(args: Array<String>) {
+    // An app-image has no console. Without this, a crash before the window is up looks like a process that
+    // does nothing, which is exactly what happened.
+    val logFile = File(System.getProperty("user.home"), "Ember/ember.log")
+    fun say(m: String) {
+        runCatching { logFile.parentFile?.mkdirs(); logFile.appendText("${java.time.LocalTime.now().withNano(0)}  $m\n") }
     }
-    val frame = JFrame("Ember")
-    val lan = Lan(System.getenv("COMPUTERNAME") ?: "PC", File(System.getProperty("user.home"), "Downloads/Ember"),
-        { p -> SwingUtilities.invokeLater { stage.peers = p } },
-        { q ->
-            var yes = false
-            SwingUtilities.invokeAndWait { yes = JOptionPane.showConfirmDialog(frame, q, "Ember", JOptionPane.YES_NO_OPTION) == 0 }
-            yes
-        },
-        { m -> SwingUtilities.invokeLater {
-            stage.status = m
-            stage.mood = if (m.startsWith("Sent") || m.startsWith("Saved")) 1 else if ("fail" in m.lowercase() || m == "Declined") -1 else 0
-        } })
-    stage.send = { to, files -> lan.send(to, files.map { f -> Lan.Item(f.name, f.length()) { f.inputStream() } }) }
-    frame.add(stage); frame.setSize(440, 620); frame.setLocationRelativeTo(null)
-    frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
-    lan.start(); frame.isVisible = true
+    Thread.setDefaultUncaughtExceptionHandler { _, e ->
+        say("crash: " + e.stackTraceToString())
+        runCatching {
+            SwingUtilities.invokeLater {
+                JOptionPane.showMessageDialog(
+                    null, "${e.message}\n\nFull trace in ${logFile.path}", "Ember", JOptionPane.ERROR_MESSAGE
+                )
+            }
+        }
+    }
+    say("start ${args.joinToString(" ").ifEmpty { "no args" }}")
+    SwingUtilities.invokeLater {
+        val stage = Stage()
+        if (args.firstOrNull() == "--shot") {
+            stage.setSize(440, 620)
+            stage.peers = mapOf("Pixel (demo)" to InetSocketAddress(1))
+            val img = java.awt.image.BufferedImage(440, 620, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            stage.paint(img.createGraphics())
+            javax.imageio.ImageIO.write(img, "png", File(args[1]))
+            kotlin.system.exitProcess(0)
+        }
+        val frame = JFrame("Ember")
+        frame.add(stage); frame.setSize(440, 620); frame.setLocationRelativeTo(null)
+        frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
+        frame.isVisible = true // window first: nothing the network does may keep it off the screen
+        val lan = runCatching {
+            Lan(System.getenv("COMPUTERNAME") ?: "PC", File(System.getProperty("user.home"), "Downloads/Ember"),
+                { p -> SwingUtilities.invokeLater { stage.peers = p } },
+                { q ->
+                    var yes = false
+                    SwingUtilities.invokeAndWait {
+                        yes = JOptionPane.showConfirmDialog(frame, q, "Ember", JOptionPane.YES_NO_OPTION) == 0
+                    }
+                    yes
+                },
+                { m ->
+                    say(m)
+                    SwingUtilities.invokeLater {
+                        stage.status = m
+                        stage.mood = if (m.startsWith("Sent") || m.startsWith("Saved")) 1
+                        else if ("fail" in m.lowercase() || m == "Declined") -1 else 0
+                    }
+                })
+        }.onFailure {
+            say("lan: " + it.stackTraceToString())
+            stage.status = "lan: ${it.message}"
+        }.getOrNull() ?: return@invokeLater
+        stage.send = { to, files -> lan.send(to, files.map { f -> Lan.Item(f.name, f.length()) { f.inputStream() } }) }
+        runCatching { lan.start() }.onFailure {
+            say("start: " + it.stackTraceToString())
+            stage.status = "lan: ${it.message}"
+        }
+    }
 }

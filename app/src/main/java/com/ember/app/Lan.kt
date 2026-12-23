@@ -16,11 +16,7 @@ class Lan(
     private val id = java.util.UUID.randomUUID().toString()
     private val server = ServerSocket(0)
     private val port = 53318
-    private val udp = MulticastSocket(null).apply {
-        reuseAddress = true
-        broadcast = true // without this a send to a broadcast address throws, so the fallback was dead
-        bind(InetSocketAddress(port))
-    }
+    private var udp: MulticastSocket? = null // opened in start(), so a busy port is a message and not a crash
     private val group = InetAddress.getByName("224.0.0.168")
     private val seen = ConcurrentHashMap<String, Pair<InetSocketAddress, Long>>()
     @Volatile private var open = true
@@ -44,24 +40,37 @@ class Lan(
 
     fun start() {
         dir.mkdirs()
+        // Anything the network throws here is reported, never thrown: on desktop this runs before the window
+        // is shown, and on Android it runs on the UI thread, so an exception would look like a dead app.
+        val sock = runCatching {
+            MulticastSocket(null).apply {
+                reuseAddress = true
+                bind(InetSocketAddress(port))
+                broadcast = true // after bind: without it a send to a broadcast address throws
+            }
+        }.getOrElse {
+            log("No port $port (${it.message}). Is Ember already running?")
+            return
+        }
+        udp = sock
         val cards = cards()
         log(
             if (cards.isEmpty()) "No network to talk on"
             else "On " + cards.joinToString { "${it.name} ${ipv4(it)}" }
         )
         var joined = 0
-        for (n in cards) if (runCatching { udp.joinGroup(InetSocketAddress(group, port), n) }.isSuccess) joined++
+        for (n in cards) if (runCatching { sock.joinGroup(InetSocketAddress(group, port), n) }.isSuccess) joined++
         if (cards.isNotEmpty() && joined == 0) log("Could not join the group here")
         thread(isDaemon = true) {
             while (open) {
                 val b = "EMBER1|$id|${server.localPort}|$name".toByteArray()
                 for (n in cards) runCatching {
-                    udp.networkInterface = n
-                    udp.send(DatagramPacket(b, b.size, group, port))
+                    sock.networkInterface = n
+                    sock.send(DatagramPacket(b, b.size, group, port))
                     // The subnet's own broadcast too: routers often pass one of the two and drop the other.
                     for (a in n.interfaceAddresses) {
                         val to = a.broadcast ?: continue
-                        udp.send(DatagramPacket(b, b.size, to, port))
+                        sock.send(DatagramPacket(b, b.size, to, port))
                     }
                 }
                 seen.values.removeIf { System.currentTimeMillis() - it.second > 7000 }
@@ -73,7 +82,7 @@ class Lan(
             val buf = ByteArray(1024)
             while (open) runCatching {
                 val p = DatagramPacket(buf, buf.size)
-                udp.receive(p)
+                sock.receive(p)
                 val m = String(p.data, 0, p.length).split("|", limit = 4)
                 if (m.size == 4 && m[0] == "EMBER1" && m[1] != id) {
                     seen["${m[3]} (${p.address.hostAddress})"] =
@@ -89,7 +98,7 @@ class Lan(
 
     private fun publish() = peers(seen.mapValues { it.value.first })
 
-    fun close() { open = false; udp.close(); server.close() }
+    fun close() { open = false; udp?.close(); server.close() }
 
     private fun receive(s: Socket) = s.use {
         runCatching {
