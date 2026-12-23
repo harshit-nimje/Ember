@@ -400,6 +400,8 @@ object Consent {
 data class Friend(val name: String, val colour: Int)
 
 object Roster {
+    const val KEPT = 30
+
     /** An older build sends a bare name instead of a [Tag]. */
     fun nameOf(tag: String): String = if ('~' in tag) Tag.name(tag) else tag.trim().take(Tag.MAX_NAME)
 
@@ -415,7 +417,8 @@ object Roster {
                 Math.floorMod(name.lowercase().hashCode(), 4)]
         }
         val f = Friend(name, colour)
-        return if (at >= 0) list.toMutableList().also { it[at] = f } else list + f
+        // Latest last, so the cap drops whoever was met longest ago.
+        return (list.filterIndexed { i, _ -> i != at } + f).takeLast(KEPT)
     }
 
     fun encode(list: List<Friend>): String = list.joinToString("\n") { Tag.encode("", it.colour, it.name) }
