@@ -115,15 +115,21 @@ download page. Links die after an hour. 100 MB a file.
 The other way: in receive mode, **from iPhone** shows a 6-digit code. The iPhone touches the phone, or types the code
 at the worker's address, picks files, and Android asks before saving. Redeploy the worker after updating.
 
+Storage is Workers KV, which needs no card on the free plan. `store.js` gives the worker the same get/put/list/delete
+it had with R2: a file up to 20 MB is one value, a bigger one is cut into 20 MB parts under a `blob/` prefix and
+streamed back in order, so the 100 MB limit still holds (5 parts). Parts expire two hours after they are written.
+
 ```sh
 cd web
 npx wrangler login
-npx wrangler r2 bucket create ember-drop
-npx wrangler r2 bucket lifecycle add ember-drop expire --expire-days 1
-npx wrangler deploy                      # prints https://ember-drop.<you>.workers.dev
-npx wrangler secret put UPLOAD_KEY       # any long random string
+npx wrangler kv namespace create ember-kv   # prints an id, paste it into wrangler.jsonc
+npx wrangler deploy                         # prints https://ember-drop.<you>.workers.dev
+npx wrangler secret put UPLOAD_KEY          # any long random string
 ```
 
 Then add repo secrets `EMBER_LINK_BASE` (that URL) and `EMBER_UPLOAD_KEY` (that string) and build. The key ships
-inside the APK, so anyone who unpacks a public release can upload to your bucket. The worker refuses uploads once
-the bucket holds 2 GB, which bounds storage; redeploy it after changes.
+inside the APK, so anyone who unpacks a public release can upload to your store. The worker refuses uploads once it
+holds 800 MB, which bounds the 1 GB free tier; redeploy it after changes.
+
+Free-plan ceilings worth knowing: 1 GB stored, 1,000 KV writes a day (a 100 MB file is about 6), 100,000 reads a day,
+and reads can lag a write by up to a minute across regions, so a phone on the same Wi-Fi may see a file a moment late.

@@ -1,9 +1,10 @@
 // Temporary drop: Android PUTs files, an iPhone opens /d/<id> and downloads them.
-const TTL = 60 * 60 * 1000;          // links die after an hour; the bucket lifecycle rule deletes the bytes
+import { kv } from './store.js';     // Workers KV, wearing the R2 shape used below; parts of a big file expire on their own
+const TTL = 60 * 60 * 1000;          // links die after an hour; KV expiry two hours after the write clears the bytes
 const MAX = 100 * 1024 * 1024;       // shortcut: one request per file (Workers body limit), use multipart for bigger
 
-const QUOTA = 2 * 1024 * 1024 * 1024; // whole bucket: the upload key ships in the APK, so cap the bill
-// shortcut: parallel uploads can overshoot, and this lists the whole bucket; count in a Durable Object if busy
+const QUOTA = 800 * 1024 * 1024;     // whole store: the upload key ships in the APK, so cap the bill (KV free plan holds 1 GB)
+// shortcut: parallel uploads can overshoot, and this lists every key; count in a Durable Object if busy
 const full = async (bucket, size) => {
   let total = size, cursor;
   do {
@@ -116,6 +117,8 @@ async function inbox(req, env, url) {
 
 export default {
   async fetch(req, env) {
+    // Real deploys bind KV; a test may hand in BUCKET itself and skip the adapter.
+    if (!env.BUCKET) env = { ...env, BUCKET: kv(env.KV) };
     const extra = await inbox(req, env, new URL(req.url));
     if (extra) return extra;
     const m = new URL(req.url).pathname.match(/^\/(u|d|f)\/([0-9a-f]{32})(?:\/(\d{1,3})\/([^/]+))?$/);

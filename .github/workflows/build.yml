@@ -51,6 +51,10 @@ jobs:
           echo "name=$v" >> "$GITHUB_OUTPUT"
           echo "Ember $v"
 
+      # The worker's storage and routes: a broken one would only show up when a phone tries to send.
+      - name: Test the worker
+        run: node web/worker.test.mjs && node web/store.test.mjs
+
       # Tests first: the handshake, proof and APDU framing are what keep a stranger out of your phone.
       - name: Test, then build debug + release
         env:
