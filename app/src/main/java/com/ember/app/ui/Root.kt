@@ -672,6 +672,21 @@ fun Root(vm: TapViewModel) {
             }
         }
 
+        if (busy) {
+            Text(
+                "✕", color = p.ink.copy(alpha = .6f), fontSize = 26.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 96.dp)
+                    .semantics { contentDescription = "cancel transfer" }
+                    .clickable(remember { MutableInteractionSource() }, indication = null) { Feel.press(view); vm.cancel() }
+                    .padding(20.dp),
+            )
+        }
+
+        // The page behind the orb. Composed only while some of it is on screen, and sliding on the very value
+        // the finger wrote, so a swipe that is let go early goes back without a jump.
+        SettingsSheet(open = sheet, onClose = { sheetWanted = false }, vm = vm)
+        ConnectionsPage(open = friends, onClose = { friendsWanted = false })
+
         asking?.let { who ->
             Column(
                 Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 180.dp),
@@ -691,21 +706,6 @@ fun Root(vm: TapViewModel) {
                 }
             }
         }
-
-        if (busy) {
-            Text(
-                "✕", color = p.ink.copy(alpha = .6f), fontSize = 26.sp,
-                modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 96.dp)
-                    .semantics { contentDescription = "cancel transfer" }
-                    .clickable(remember { MutableInteractionSource() }, indication = null) { Feel.press(view); vm.cancel() }
-                    .padding(20.dp),
-            )
-        }
-
-        // The page behind the orb. Composed only while some of it is on screen, and sliding on the very value
-        // the finger wrote, so a swipe that is let go early goes back without a jump.
-        SettingsSheet(open = sheet, onClose = { sheetWanted = false }, vm = vm)
-        ConnectionsPage(open = friends, onClose = { friendsWanted = false })
 
         // The build and what it can see, in the corner. Small enough to ignore, exact enough to end an argument
         // about which version is installed and whether discovery is finding anything.
