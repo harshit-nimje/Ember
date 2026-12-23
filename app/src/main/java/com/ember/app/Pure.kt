@@ -396,3 +396,30 @@ object Consent {
 
     fun lastOfBatch(index: Int, count: Int): Boolean = index + 1 >= count
 }
+
+data class Friend(val name: String, val colour: Int)
+
+object Roster {
+    /** An older build sends a bare name instead of a [Tag]. */
+    fun nameOf(tag: String): String = if ('~' in tag) Tag.name(tag) else tag.trim().take(Tag.MAX_NAME)
+
+    fun add(list: List<Friend>, tag: String): List<Friend> {
+        val name = nameOf(tag)
+        if (name.isBlank() || name == "ember") return list
+        val at = list.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+        // A bare name carries no colour: keep the one already known, or derive a steady one.
+        val colour = when {
+            '~' in tag -> Tag.colour(tag)
+            at >= 0 -> list[at].colour
+            else -> intArrayOf(0xFFF56262.toInt(), 0xFFF5B062.toInt(), 0xFF62C9F5.toInt(), 0xFFB062F5.toInt())[
+                Math.floorMod(name.lowercase().hashCode(), 4)]
+        }
+        val f = Friend(name, colour)
+        return if (at >= 0) list.toMutableList().also { it[at] = f } else list + f
+    }
+
+    fun encode(list: List<Friend>): String = list.joinToString("\n") { Tag.encode("", it.colour, it.name) }
+
+    fun decode(text: String): List<Friend> =
+        text.lines().filter { it.isNotBlank() }.map { Friend(Tag.name(it), Tag.colour(it)) }
+}

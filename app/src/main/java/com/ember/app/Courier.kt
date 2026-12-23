@@ -109,6 +109,7 @@ class Courier(context: Context, private val out: Out) {
     private var hand: Handshake? = null
     private var peer: String? = null
     private var auth: ByteArray? = null
+    private var peerTag = ""            // the other side's endpoint name, for [Friends]
     private var peerOk = false
 
     // receiving: what we are findable as, and whether discovery is already running
@@ -403,8 +404,8 @@ class Courier(context: Context, private val out: Out) {
         mark("asked $attempts")
         redoIn(STALL_MS)
         // The last try asks for nothing special, so wanting speed can never be why a link does not come up.
-        val task = if (attempts < ATTEMPTS) client.requestConnection(Settings.orb(ctx), id, lifecycle, fast)
-        else client.requestConnection(Settings.orb(ctx), id, lifecycle)
+        val task = if (attempts < ATTEMPTS) client.requestConnection(Tag.encode("", Colour.of(ctx), Settings.orb(ctx)), id, lifecycle, fast)
+        else client.requestConnection(Tag.encode("", Colour.of(ctx), Settings.orb(ctx)), id, lifecycle)
         task.addOnFailureListener { e ->
             if (role != Role.SEND || linked) return@addOnFailureListener
             when ((e as? ApiException)?.statusCode) {
@@ -465,6 +466,7 @@ class Courier(context: Context, private val out: Out) {
             }
             // A fresh tap is consent. Anything else waits for the person to say yes.
             peer = endpointId
+            peerTag = info.endpointName
             // Optional in this SDK version, and null on many devices. Left null it would short-circuit every
             // message below, so the link would come up and then say nothing at all.
             auth = info.rawAuthenticationToken ?: EMPTY
@@ -480,7 +482,7 @@ class Courier(context: Context, private val out: Out) {
                 client.acceptConnection(endpointId, payloads)
             } else {
                 asking = endpointId
-                out.ask(info.endpointName.takeUnless { it.isBlank() || it == "ember" } ?: "A nearby phone")
+                out.ask(Roster.nameOf(info.endpointName).takeUnless { it.isBlank() || it == "ember" } ?: "A nearby phone")
                 main.removeCallbacks(expire)
                 main.postDelayed(expire, ASK_MS)
             }
@@ -714,6 +716,7 @@ class Courier(context: Context, private val out: Out) {
     private fun sendNext(to: String) {
         if (sendIndex >= files.size) {
             finished = true
+            Friends.met(ctx, peerTag)
             out.sent()
             return
         }
@@ -777,6 +780,7 @@ class Courier(context: Context, private val out: Out) {
     fun saved(index: Int, ok: Boolean = true) {
         stopBeat()
         if (!ok) return
+        Friends.met(ctx, peerTag)
         peer?.let { client.sendPayload(it, Payload.fromBytes(Ack.encode(index))) }
     }
 

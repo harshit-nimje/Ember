@@ -101,6 +101,10 @@ internal fun Ring(
     val labelPx = with(density) { LabelW.toPx() }
 
     var box by remember { mutableStateOf(IntSize.Zero) }
+    val buddies = remember { HashMap<String, MascotState>() }
+    Alive { buddies.values }
+    val dark = LocalDark.current
+    val palette = LocalPalette.current
     val fan = remember { Fan() }
     val flow = remember { Animatable(0f) }     // the energy line's travelling light
     val born = remember { Animatable(0f) }     // a phone that has just appeared swells into place
@@ -181,7 +185,10 @@ internal fun Ring(
                 // A queue's orbs are already here; only the room's swell in.
                 val grow = if (linked) 1f else ((born.value - i * .08f) / .6f).coerceIn(0f, 1f)
                 val caught = fan.caught.any { it.id == d.id }
-                orb(Color(d.colour), c, dotPx * grow, grow, breath)
+                val me = buddies.getOrPut(d.id) { MascotState() }
+                val u = dotPx * .7f * grow
+                buddy(Color(d.colour), c, u, me, caught || fan.from?.id == d.id, breath, grow,
+                    dark, palette.ink, palette.accent)
                 if (caught) {
                     drawCircle(
                         Color(d.colour).copy(alpha = .5f), dotPx * 1.7f, c,
@@ -196,6 +203,7 @@ internal fun Ring(
                         from, c, Color(d.colour).copy(alpha = .10f + .18f * (1f - t)),
                         breath + i * .1f, 3.dp.toPx(), 1.dp.toPx(),
                     )
+                    holdWire(Color(d.colour), c, from, u, me.ambientTime)
                     if (t > 0f && t < 1f) {
                         drawCircle(
                             Color(d.colour).copy(alpha = (1f - t) * .45f),
@@ -217,6 +225,14 @@ internal fun Ring(
                 }
                 cord(fan.fromAt, fan.at, Color(0xFF8E9CFF).copy(alpha = .10f), phase, 7.dp.toPx(), 5.dp.toPx())
                 cord(fan.fromAt, fan.at, Color(0xFF8E9CFF).copy(alpha = .7f), phase, 7.dp.toPx(), 1.6f.dp.toPx())
+
+                // Hands go over the wires: the first one feeds the finger, every caught one holds its end.
+                val u = dotPx * .7f
+                holdWire(Color(from.colour), fan.fromAt, fan.at, u, phase * 6f)
+                fan.caught.forEach { d ->
+                    val to = dotCentre(dots.indexOf(d), n, size.width, size.height, orbitPx, 0f, orbY)
+                    holdWire(Color(d.colour), to, fan.fromAt, u, phase * 6f)
+                }
             }
         }
 
@@ -235,7 +251,7 @@ internal fun Ring(
                         .offset {
                             IntOffset(
                                 (c.x - labelPx / 2f).roundToInt(),
-                                (c.y + with(density) { 20.dp.toPx() }).roundToInt(),
+                                (c.y + with(density) { 26.dp.toPx() }).roundToInt(),
                             )
                         }
                         .width(LabelW)

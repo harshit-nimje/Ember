@@ -162,6 +162,8 @@ internal class MascotState {
     val jiggle = Animatable(0f)    // decaying harmonic wobble phase energy
     val blush = Animatable(0f)     // 0..1 extra cheek warmth
     val blink = Animatable(0f)     // 0 = eyes open, 1 = closed
+    /** A crowd's blink, set frame by frame by [Alive] instead of animated. */
+    var blinkNow by mutableFloatStateOf(0f)
 
     // Sway angle for the stack of files perched on top of the head
     val stackSway = Animatable(0f)
@@ -630,6 +632,7 @@ internal fun DrawScope.drawEmberMascot(
     darkTheme: Boolean,
     inkColor: Color,
     accentColor: Color,
+    arms: Boolean = true,
 ) {
     if (r <= 2f || alpha <= 0.01f) return
 
@@ -767,7 +770,7 @@ internal fun DrawScope.drawEmberMascot(
         }
 
         // Arms are always there: soft flippers that trail their own motion
-        if (!loaded && !petted) {
+        if (arms && !loaded && !petted) {
             val reach = state.armReach.value
             for (side in listOf(-1f, 1f)) {
                 val beatA = if (happy) t * 12f else t * 2.4f + side
@@ -841,7 +844,7 @@ internal fun DrawScope.drawEmberMascot(
                 }
                 bit == MascotBit.GAPE -> {
                     val wide = 1.35f
-                    val hh = e * 2.7f * wide * (1f - state.blink.value * 0.9f)
+                    val hh = e * 2.7f * wide * (1f - maxOf(state.blink.value, state.blinkNow) * 0.9f)
                     drawOval(glow, eye - Offset(e * 0.8f * wide, hh / 2f), Size(e * 1.6f * wide, hh))
                 }
                 mood == MascotMood.OVERLOADED || mood == MascotMood.STRUGGLING -> line {
@@ -853,7 +856,7 @@ internal fun DrawScope.drawEmberMascot(
                 mood == MascotMood.SLEEPY -> line { move(eye + Offset(-e, 0f)); curve(eye + Offset(0f, e), eye + Offset(e, 0f)) }
                 else -> {
                     val wide = if (mood == MascotMood.STARTLED) 1.25f else 1f
-                    val h = e * 2.7f * wide * (1f - state.blink.value * 0.9f)
+                    val h = e * 2.7f * wide * (1f - maxOf(state.blink.value, state.blinkNow) * 0.9f)
                     drawOval(glow, eye - Offset(e * 0.8f * wide, h / 2f), Size(e * 1.6f * wide, h))
                 }
             }
@@ -972,7 +975,7 @@ private operator fun Path.plus(other: Path) = Path().also { it.op(this, other, P
 /**
  * A curved, tapered limb: wide where it grows out of the body (so the joint flares smoothly), round at the tip.
  */
-private fun limb(root: Offset, tip: Offset, bend: Offset, rootR: Float, tipR: Float): Path {
+internal fun limb(root: Offset, tip: Offset, bend: Offset, rootR: Float, tipR: Float): Path {
     val n = 16
     val spine = Array(n + 1) { i ->
         val s = i / n.toFloat()
