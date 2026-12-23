@@ -64,6 +64,8 @@ class Stage : JPanel() {
     var progress: Float? = null
     var send: (InetSocketAddress, List<File>) -> Unit = { _, _ -> }
     private var t = 0.0
+    private var hoverAmt = 0.0
+    private var shownProgress = 0.0
     private var hover: String? = null
     private var question: String? = null
     private var answer: CompletableFuture<Boolean>? = null
@@ -87,7 +89,12 @@ class Stage : JPanel() {
 
     init {
         background = PAPER
-        Timer(33) { t += 0.033; repaint() }.start()
+        Timer(16) {
+            t += 0.016
+            hoverAmt += ((if (hover != null) 1.0 else 0.0) - hoverAmt) * 0.18
+            shownProgress += ((progress ?: 0f) - shownProgress) * 0.16
+            repaint()
+        }.start()
         val mouse = object : MouseAdapter() {
             override fun mouseMoved(e: MouseEvent) { hover = hit(e.point) }
             override fun mouseExited(e: MouseEvent) { hover = null }
@@ -99,8 +106,12 @@ class Stage : JPanel() {
                     return
                 }
                 val to = peers[hit(e.point) ?: return] ?: return
-                val c = JFileChooser().apply { isMultiSelectionEnabled = true }
-                if (c.showOpenDialog(this@Stage) == 0) send(to.at, c.selectedFiles.toList())
+                // FileDialog is the os's own picker on windows, not swing's painted-in-1998 one.
+                val c = FileDialog(SwingUtilities.getWindowAncestor(this@Stage) as? Frame, "send to ember", FileDialog.LOAD)
+                c.isMultipleMode = true
+                c.isVisible = true
+                val picked = c.files?.toList().orEmpty()
+                if (picked.isNotEmpty()) send(to.at, picked)
             }
         }
         addMouseListener(mouse); addMouseMotionListener(mouse)
@@ -132,7 +143,7 @@ class Stage : JPanel() {
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         spots().forEachIndexed { i, (name, p) ->
             val peer = peers[name] ?: return@forEachIndexed
-            val u = if (name == hover) 34.0 else 26.0
+            val u = 26.0 + 9.0 * (if (name == hover) max(hoverAmt, 0.35) else hoverAmt * 0.35)
             mascot(g, p.x, p.y, u, t + i + 1, if (name == hover) 1 else 0)
             if (peer.kind == "pc") laptop(g, p.x, p.y, u)
             text(g, peer.name, p.x, p.y + 58, 13, INK)
@@ -141,10 +152,12 @@ class Stage : JPanel() {
         val cx = width / 2.0; val cy = height * 0.64
         mascot(g, cx, cy, 72.0, t, mood)
         progress?.let { f ->
-            g.stroke = BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            g.stroke = BasicStroke(2.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            g.color = EMBER.copy(alpha = .18f)
+            g.draw(Arc2D.Double(cx - 86, cy - 86, 172.0, 172.0, 90.0, -360.0, Arc2D.OPEN))
             g.color = EMBER
-            g.draw(Arc2D.Double(cx - 86, cy - 86, 172.0, 172.0, 90.0, -360.0 * f.coerceIn(0f, 1f), Arc2D.OPEN))
-            text(g, "${(f * 100).roundToInt()}%", cx, cy + 116, 12, INK)
+            g.draw(Arc2D.Double(cx - 86, cy - 86, 172.0, 172.0, 90.0, -360.0 * shownProgress.coerceIn(0.0, 1.0), Arc2D.OPEN))
+            text(g, "${(f * 100).roundToInt()}%", cx, cy + 116, 12, INK.copy(alpha = .55f))
         }
         text(g, status, cx, height - 62.0, 15, INK)
         text(g, "drop files on a friend, or click one", cx, height - 36.0, 12, Color(0x777B85))
