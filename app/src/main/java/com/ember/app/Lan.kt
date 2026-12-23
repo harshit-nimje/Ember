@@ -15,19 +15,55 @@ class Lan(
 ) {
     private val id = java.util.UUID.randomUUID().toString()
     private val server = ServerSocket(0)
-    private val udp = MulticastSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(53318)) }
+    private val port = 53318
+    private val udp = MulticastSocket(null).apply {
+        reuseAddress = true
+        broadcast = true // without this a send to a broadcast address throws, so the fallback was dead
+        bind(InetSocketAddress(port))
+    }
     private val group = InetAddress.getByName("224.0.0.168")
     private val seen = ConcurrentHashMap<String, Pair<InetSocketAddress, Long>>()
     @Volatile private var open = true
 
+    /**
+     * Every card that can carry an announcement: up, not loopback, multicast-capable, has an IPv4 address.
+     * The default interface is not always the right one — Windows happily picks a virtual adapter, Android
+     * picks mobile data when it is on — so we announce and listen on all of them instead of trusting it.
+     */
+    private fun cards(): List<NetworkInterface> = runCatching {
+        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+    }.getOrDefault(emptyList()).filter { n ->
+        runCatching {
+            n.isUp && !n.isLoopback && n.supportsMulticast() &&
+                n.inetAddresses.toList().any { it is Inet4Address && !it.isLoopbackAddress }
+        }.getOrDefault(false)
+    }
+
+    private fun ipv4(n: NetworkInterface) =
+        n.inetAddresses.toList().filterIsInstance<Inet4Address>().firstOrNull()?.hostAddress ?: "?"
+
     fun start() {
         dir.mkdirs()
-        @Suppress("DEPRECATION") runCatching { udp.joinGroup(group) }
+        val cards = cards()
+        log(
+            if (cards.isEmpty()) "No network to talk on"
+            else "On " + cards.joinToString { "${it.name} ${ipv4(it)}" }
+        )
+        var joined = 0
+        for (n in cards) if (runCatching { udp.joinGroup(InetSocketAddress(group, port), n) }.isSuccess) joined++
+        if (cards.isNotEmpty() && joined == 0) log("Could not join the group here")
         thread(isDaemon = true) {
             while (open) {
                 val b = "EMBER1|$id|${server.localPort}|$name".toByteArray()
-                for (to in listOf(group, InetAddress.getByName("255.255.255.255")))
-                    runCatching { udp.send(DatagramPacket(b, b.size, to, 53318)) }
+                for (n in cards) runCatching {
+                    udp.networkInterface = n
+                    udp.send(DatagramPacket(b, b.size, group, port))
+                    // The subnet's own broadcast too: routers often pass one of the two and drop the other.
+                    for (a in n.interfaceAddresses) {
+                        val to = a.broadcast ?: continue
+                        udp.send(DatagramPacket(b, b.size, to, port))
+                    }
+                }
                 seen.values.removeIf { System.currentTimeMillis() - it.second > 7000 }
                 publish()
                 Thread.sleep(2000)
