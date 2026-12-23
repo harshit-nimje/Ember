@@ -1,5 +1,7 @@
 package com.ember.app.ui
 
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.runtime.collectAsState
 import com.ember.app.Armed
 import android.app.DownloadManager
@@ -11,6 +13,8 @@ import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
 import android.provider.Settings as PhoneSettings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -171,6 +175,7 @@ fun Root(vm: TapViewModel) {
     val note by vm.note.collectAsStateWithLifecycle()
     val sad by vm.sad.collectAsStateWithLifecycle()
     val peers by vm.peers.collectAsStateWithLifecycle()
+    val asking by vm.asking.collectAsStateWithLifecycle()
     val queue by vm.queue.collectAsStateWithLifecycle()
     val owed by vm.owed.collectAsStateWithLifecycle()
     val trail by vm.trail.collectAsStateWithLifecycle()
@@ -551,6 +556,17 @@ fun Root(vm: TapViewModel) {
                 .align(Alignment.Center)
                 .offset { IntOffset((sheet * pageW * .42f).roundToInt(), drawnY.roundToInt()) }
                 .size(OrbTarget)
+                // Dragging the orb and tapping the ring are gestures a screen reader can't make: offer both as actions.
+                .semantics {
+                    contentDescription = "Ember"
+                    if (movable) customActions = listOf(
+                        CustomAccessibilityAction("Send files") { vm.setMode(Mode.SEND); pick.launch(arrayOf("*/*")); true },
+                        CustomAccessibilityAction("Receive") { vm.setMode(Mode.RECEIVE); true },
+                        CustomAccessibilityAction("Stop") { vm.setMode(Mode.NEUTRAL); true },
+                    ) + peers.map { peer ->
+                        CustomAccessibilityAction("Send to " + peer.name.ifEmpty { "a nearby phone" }) { vm.link(peer); true }
+                    }
+                }
                 .pointerInput(phase::class) {
                     detectTapGestures(
                         onTap = {
@@ -629,12 +645,32 @@ fun Root(vm: TapViewModel) {
             }
         }
 
+        asking?.let { who ->
+            Column(
+                Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 180.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("$who wants to send", color = p.ink, fontFamily = Type.serif(300, italic = true), fontSize = 18.sp)
+                Row {
+                    listOf("accept" to true, "decline" to false).forEach { (label, yes) ->
+                        Text(
+                            label, color = if (yes) p.accent else p.ink.copy(alpha = .5f),
+                            fontFamily = Type.serif(400, italic = true), fontSize = 18.sp,
+                            modifier = Modifier
+                                .clickable(remember { MutableInteractionSource() }, indication = null) { vm.answer(yes) }
+                                .padding(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         if (busy) {
             Text(
                 "✕", color = p.ink.copy(alpha = .6f), fontSize = 26.sp,
                 modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 96.dp)
                     .semantics { contentDescription = "cancel transfer" }
-                    .pointerInput(Unit) { detectTapGestures { Feel.press(view); vm.cancel() } }
+                    .clickable(remember { MutableInteractionSource() }, indication = null) { Feel.press(view); vm.cancel() }
                     .padding(20.dp),
             )
         }
@@ -678,8 +714,8 @@ fun Root(vm: TapViewModel) {
                     color = p.accent,
                     fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 16.sp,
                     modifier = Modifier
-                        .pointerInput(fresh.version) {
-                            detectTapGestures { Feel.press(view); vm.installUpdate() }
+                        .clickable(remember { MutableInteractionSource() }, indication = null) {
+                            Feel.press(view); vm.installUpdate()
                         }
                         .padding(vertical = 6.dp),
                 )
@@ -688,7 +724,7 @@ fun Root(vm: TapViewModel) {
                     color = p.ink.copy(alpha = .3f),
                     fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 14.sp,
                     modifier = Modifier
-                        .pointerInput(fresh.version) { detectTapGestures { vm.skipUpdate() } }
+                        .clickable(remember { MutableInteractionSource() }, indication = null) { vm.skipUpdate() }
                         .padding(vertical = 4.dp),
                 )
             }
