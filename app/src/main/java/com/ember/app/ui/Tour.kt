@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -20,9 +19,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -36,34 +34,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ember.app.Feel
-import com.ember.app.Friend
 import com.ember.app.Settings
-import com.ember.app.TapViewModel
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 
-/** [dir] is the swipe that finishes the step; zero means a tap does. */
+/** [dir] is the swipe that also finishes the step. A tap always does, except while typing a name. */
 private enum class Step(val title: String, val note: String, val dir: Offset = Offset.Zero) {
-    HELLO("hi! i'm your ember", "tap me"),
-    NAME("what should others call me?", "they see this when you're nearby"),
-    UP("swipe me up", "that's send mode", Offset(0f, -1f)),
-    PICK("tap the glow", "pick a file. this one is pretend"),
-    TOUCH("now touch a friend", "tap to bring the other phone close"),
-    DOWN("swipe me down", "that's receive mode", Offset(0f, 1f)),
-    CATCH("catch!", "touch a sender and it lands here. tap me"),
-    LEFT("swipe me left", "to see who you've met", Offset(-1f, 0f)),
-    PEOPLE("your connections", "everyone you trade files with. tap to go on"),
-    RIGHT("swipe me right", "for settings", Offset(1f, 0f)),
-    TUNE("settings", "your name, look and data. tap to go on"),
-    DONE("that's it!", "tap to start"),
+    HELLO("hi! i'm your ember", "what should others call me?"),
+    UP("swipe up to send", "or tap", Offset(0f, -1f)),
+    TOUCH("touch phones, and it flies", "tap to go on"),
+    DOWN("swipe down to receive", "or tap", Offset(0f, 1f)),
+    DONE("you're set", "friends are to the left, settings to the right. tap to start"),
 }
-
-private val Pals = listOf(Friend("mira", 0xFFFF7A3D.toInt()), Friend("dev", 0xFF4FB99F.toInt()), Friend("sam", 0xFFD16BA5.toInt()))
 
 /** The welcome walk-through. A pretend stage: nothing here touches a radio, a file or a permission. */
 @Composable
-internal fun Tour(vm: TapViewModel) {
+internal fun Tour() {
     var step by remember { mutableStateOf(Step.HELLO) }
     var name by remember { mutableStateOf(Settings.name) }
     var drag by remember { mutableStateOf(Offset.Zero) }
@@ -77,106 +64,82 @@ internal fun Tour(vm: TapViewModel) {
 
     fun next() {
         Feel.press(view)
-        if (step == Step.NAME) Settings.updateName(name)
+        if (step == Step.HELLO) Settings.updateName(name)
         if (step == Step.DONE) Settings.finishTour() else step = Step.entries[step.ordinal + 1]
     }
 
     val loop = rememberInfiniteTransition(label = "tour")
     val beat by loop.animateFloat(0f, 1f, infiniteRepeatable(tween(1600, easing = LinearEasing)), label = "beat")
-    val bouncy = spring<Float>(dampingRatio = .6f, stiffness = 120f)
+    val calm = spring<Float>(dampingRatio = .8f, stiffness = 160f)
     val lift by animateFloatAsState(
         when (step) {
-            Step.NAME -> -.2f
-            Step.PICK, Step.TOUCH, Step.DOWN -> -.14f
-            Step.CATCH, Step.LEFT -> .1f
-            else -> 0f
-        }, bouncy, label = "lift",
+            Step.HELLO -> -.18f
+            Step.TOUCH -> -.02f
+            Step.DONE -> -.06f
+            else -> -.08f
+        }, calm, label = "lift",
     )
-    val near by animateFloatAsState(if (step == Step.TOUCH) 1f else 0f, bouncy, label = "near")
-    // One throw per step: the file leaves on TOUCH and arrives on CATCH.
+    val near by animateFloatAsState(if (step == Step.TOUCH) 1f else 0f, calm, label = "near")
+    // The file leaves on TOUCH and lands on DONE.
     val fly = remember { Animatable(0f) }
     LaunchedEffect(step) {
         fly.snapTo(0f)
-        if (step == Step.TOUCH || step == Step.CATCH) fly.animateTo(1f, tween(1100, 500, Soft))
+        if (step == Step.TOUCH || step == Step.DONE) fly.animateTo(1f, tween(900, 350, Soft))
     }
 
-    val page = step == Step.PEOPLE || step == Step.TUNE
     Box(Modifier.fillMaxSize().background(p.paper).pointerInput(Unit) { detectTapGestures { } }) {
-        Canvas(
-            Modifier.fillMaxSize()
-                .graphicsLayer {
-                    // The stage leans toward the finger, and breathes when nobody is touching it.
-                    rotationX = (-drag.y / 30f).coerceIn(-14f, 14f) + sin(beat * 2 * PI.toFloat()) * 2f
-                    rotationY = (drag.x / 30f).coerceIn(-14f, 14f)
-                    cameraDistance = 12f * density
-                }
-                .semantics { contentDescription = step.title; onClick("next") { next(); true } },
-        ) {
+        Canvas(Modifier.fillMaxSize().semantics { contentDescription = step.title; onClick("next") { next(); true } }) {
             val u = 52.dp.toPx()
-            val at = center + Offset(drag.x * .5f, lift * size.height + drag.y * .5f)
+            val at = center + Offset(drag.x * .3f, lift * size.height + drag.y * .3f)
             val breath = sin(beat * 2 * PI.toFloat())
-            // glow, with a ring that pulses outward as the highlight
-            drawCircle(p.accent.copy(alpha = .10f), u * 2.1f, at)
-            drawCircle(p.accent.copy(alpha = (1f - beat) * .5f), u * (1.3f + beat), at, style = Stroke(2.dp.toPx()))
-            // contact shadow
-            drawOval(p.ink.copy(alpha = .08f), at + Offset(-u * .8f, u * 1.25f), androidx.compose.ui.geometry.Size(u * 1.6f, u * .28f))
-            buddy(p.accent, at, u, me, step != Step.NAME, breath, 1f, dark, p.ink, p.accent)
+            drawCircle(Brush.radialGradient(listOf(p.accent.copy(alpha = .14f), p.accent.copy(alpha = 0f)), at, u * 2.4f), u * 2.4f, at)
+            buddy(p.accent, at, u, me, true, breath, 1f, dark, p.ink, p.accent)
             if (step == Step.HELLO || step == Step.DONE) {
-                val swing = sin(beat * 6 * PI.toFloat()) * u * .25f
-                val shoulder = at + Offset(u * .8f, 0f)
-                hugArm(p.accent, shoulder, shoulder + Offset(u * .7f + swing, -u * .8f), Offset(u * .25f, 0f), u)
+                // One short wave. Every point is measured from the shoulder, so it can't fly off the body.
+                val swing = sin(beat * 4 * PI.toFloat()) * u * .1f
+                val shoulder = at + Offset(u * .8f, u * .15f)
+                hugArm(p.accent, shoulder, shoulder + Offset(u * .42f + swing, -u * .42f), shoulder + Offset(u * .55f, u * .05f), u)
             }
-            val friend = at + Offset(0f, -size.height * (.5f - .26f * near))
-            if (near > .01f) buddy(p.ember, friend, u * .7f, pal, fly.value > .9f, breath, near.coerceAtMost(1f), dark, p.ink, p.accent)
-            if (step == Step.PICK || step == Step.TOUCH || step == Step.CATCH) {
-                val from = if (step == Step.CATCH) at + Offset(0f, -size.height * .45f) else at + Offset(0f, -u * 1.5f)
-                val to = when (step) { Step.TOUCH -> friend; Step.CATCH -> at + Offset(0f, -u * 1.4f); else -> from }
-                if (step != Step.PICK) {
-                    val c = from + (to - from) * fly.value
-                    drawRoundRect(p.ink.copy(alpha = .85f), c - Offset(u * .25f, u * .32f),
-                        androidx.compose.ui.geometry.Size(u * .5f, u * .64f), androidx.compose.ui.geometry.CornerRadius(u * .08f))
-                }
+            val friend = at + Offset(0f, -size.height * (.34f - .12f * near))
+            if (near > .01f) buddy(p.ember, friend, u * .7f, pal, fly.value > .9f, breath, near.coerceIn(0f, 1f), dark, p.ink, p.accent)
+            if ((step == Step.TOUCH || step == Step.DONE) && fly.value < 1f) {
+                val from = if (step == Step.DONE) at + Offset(0f, -size.height * .3f) else at + Offset(0f, -u * 1.4f)
+                val to = if (step == Step.DONE) at + Offset(0f, -u * 1.1f) else friend
+                drawRoundRect(p.ink.copy(alpha = .85f), from + (to - from) * fly.value - Offset(u * .2f, u * .26f),
+                    androidx.compose.ui.geometry.Size(u * .4f, u * .52f), androidx.compose.ui.geometry.CornerRadius(u * .08f))
             }
             if (step.dir != Offset.Zero && drag == Offset.Zero) {
-                // ghost finger: slides the way you should, leaving a tail
-                repeat(6) { i ->
-                    val t = (beat - i * .05f).coerceIn(0f, 1f)
-                    val f = at + step.dir * (u * (.4f + 2.2f * Soft.transform(t)))
-                    drawCircle(p.ink.copy(alpha = (.4f - i * .06f) * (1f - beat)), (14 - i).dp.toPx(), f)
-                }
+                // a single dot that glides the way to swipe
+                drawCircle(p.ink.copy(alpha = .35f * (1f - beat)), 9.dp.toPx(), at + step.dir * (u * (1.5f + 1.2f * Soft.transform(beat))))
             }
         }
 
-        // The real pages, shown behind a pane that eats every touch.
-        val people by animateFloatAsState(if (step == Step.PEOPLE) 1f else 0f, tween(500, easing = Soft), label = "people")
-        val tune by animateFloatAsState(if (step == Step.TUNE) 1f else 0f, tween(500, easing = Soft), label = "tune")
-        SettingsSheet(open = tune, onClose = { if (step == Step.TUNE) next() }, vm = vm)
-        ConnectionsPage(open = people, onClose = { if (step == Step.PEOPLE) next() }, all = Pals)
-
         Box(
-            Modifier.fillMaxSize().pointerInput(step) {
-                if (step.dir != Offset.Zero) detectDragGestures(
-                    onDrag = { change, d -> change.consume(); drag += d },
-                    onDragCancel = { drag = Offset.Zero },
-                    onDragEnd = {
-                        // far enough, and mostly the asked way
-                        val along = drag.x * step.dir.x + drag.y * step.dir.y
-                        val across = abs(drag.x * step.dir.y) + abs(drag.y * step.dir.x)
-                        drag = Offset.Zero
-                        if (along > 72.dp.toPx() && along > across) next()
-                    },
-                ) else if (step != Step.NAME) detectTapGestures { next() }
-            },
+            Modifier.fillMaxSize()
+                .pointerInput(step) { if (step != Step.HELLO) detectTapGestures { next() } }
+                .pointerInput(step) {
+                    if (step.dir != Offset.Zero) detectDragGestures(
+                        onDrag = { change, d -> change.consume(); drag += d },
+                        onDragCancel = { drag = Offset.Zero },
+                        onDragEnd = {
+                            // far enough, and mostly the asked way
+                            val along = drag.x * step.dir.x + drag.y * step.dir.y
+                            val across = abs(drag.x * step.dir.y) + abs(drag.y * step.dir.x)
+                            drag = Offset.Zero
+                            if (along > 48.dp.toPx() && along > across) next()
+                        },
+                    )
+                },
         )
 
         AnimatedContent(
             step,
-            transitionSpec = { (fadeIn(tween(400)) + slideInVertically(tween(500, easing = Soft)) { it / 3 }) togetherWith fadeOut(tween(150)) },
+            transitionSpec = { fadeIn(tween(250, 100)) togetherWith fadeOut(tween(100)) },
             modifier = Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(28.dp),
             label = "words",
         ) { s ->
             Column(
-                Modifier.fillMaxWidth().background(if (page) p.dense else p.paper.copy(alpha = 0f)).padding(12.dp),
+                Modifier.fillMaxWidth().padding(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 @Composable
@@ -186,7 +149,7 @@ internal fun Tour(vm: TapViewModel) {
                 )
                 word(s.title, 26, .95f)
                 word(s.note, 16, .5f)
-                if (s == Step.NAME) {
+                if (s == Step.HELLO) {
                     BasicTextField(
                         name, { name = it.replace("\n", "").take(Settings.MAX_NAME) }, singleLine = true,
                         textStyle = TextStyle(p.accent, 28.sp, fontFamily = Type.serif(400, italic = true), textAlign = TextAlign.Center),
@@ -206,9 +169,20 @@ internal fun Tour(vm: TapViewModel) {
             }
         }
 
-        if (step != Step.DONE && step != Step.NAME) {
-            Box(Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(20.dp)) {
-                Action("skip", dim = true) { Settings.finishTour() }
+        // How far along, and the way out.
+        Row(
+            Modifier.fillMaxWidth().systemBarsPadding().padding(horizontal = 28.dp, vertical = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.size(70.dp, 8.dp)) {
+                Step.entries.forEach {
+                    drawCircle(p.ink.copy(alpha = if (it == step) .8f else .2f), 3.dp.toPx(), Offset((4 + 14 * it.ordinal).dp.toPx(), size.height / 2))
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (step != Step.DONE) Action("skip", dim = true) {
+                if (step == Step.HELLO) Settings.updateName(name)
+                Settings.finishTour()
             }
         }
     }

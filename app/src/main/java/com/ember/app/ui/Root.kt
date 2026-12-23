@@ -616,7 +616,7 @@ fun Root(vm: TapViewModel) {
         ConnectionsPage(open = friends, onClose = { sideWanted = 0 })
 
         // Not over a share that opened the app: that person came to send something.
-        if (!Settings.toured && (phase is Phase.Neutral || phase is Phase.NeedAccess)) Tour(vm)
+        if (!Settings.toured && (phase is Phase.Neutral || phase is Phase.NeedAccess)) Tour()
 
         asking?.let { who ->
             Column(
