@@ -22,4 +22,6 @@ assert.equal(await file.text(), 'hello');
 assert(file.headers.get('content-disposition').startsWith('attachment'));
 for (const v of store.values()) v.at = new Date(0);
 assert.equal((await go(`/d/${id}`)).status, 404);
+store.set('x', { body: { length: 2 ** 31 }, at: new Date() });
+assert.equal((await put('k')).status, 429);
 console.log('ok');

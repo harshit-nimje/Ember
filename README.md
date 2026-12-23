@@ -119,4 +119,5 @@ npx wrangler secret put UPLOAD_KEY       # any long random string
 ```
 
 Then add repo secrets `EMBER_LINK_BASE` (that URL) and `EMBER_UPLOAD_KEY` (that string) and build. The key ships
-inside the APK, so anyone who unpacks a public release can upload to your bucket: fine for a test, not for launch.
+inside the APK, so anyone who unpacks a public release can upload to your bucket. The worker refuses uploads once
+the bucket holds 2 GB, which bounds storage; redeploy it after changes.

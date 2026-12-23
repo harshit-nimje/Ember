@@ -2,6 +2,13 @@
 const TTL = 60 * 60 * 1000;          // links die after an hour; the bucket lifecycle rule deletes the bytes
 const MAX = 100 * 1024 * 1024;       // shortcut: one request per file (Workers body limit), use multipart for bigger
 
+const QUOTA = 2 * 1024 * 1024 * 1024; // whole bucket: the upload key ships in the APK, so cap the bill
+// shortcut: one list page (1000 objects) and parallel uploads can overshoot; count in a Durable Object if abused
+const full = async (bucket, size) => {
+  const { objects, truncated } = await bucket.list({ prefix: '' });
+  return truncated || objects.reduce((n, o) => n + o.size, size) > QUOTA;
+};
+
 const esc = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const enc = s => encodeURIComponent(s).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
 // Formats safe to show inline (never SVG or HTML).
@@ -22,6 +29,7 @@ export default {
       if (!env.UPLOAD_KEY || req.headers.get('x-ember-key') !== env.UPLOAD_KEY) return say('no', 401);
       const size = Number(req.headers.get('content-length'));
       if (!(size > 0 && size <= MAX)) return say('too big or empty', 413);
+      if (await full(env.BUCKET, size)) return say('storage full', 429);
       await env.BUCKET.put(`${id}/${n}/${name}`, req.body);
       return say('ok', 201);
     }
