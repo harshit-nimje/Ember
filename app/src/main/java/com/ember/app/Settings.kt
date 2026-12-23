@@ -58,6 +58,12 @@ object Settings {
         prefs?.edit()?.putBoolean("toured", true)?.apply()
     }
 
+    /** Show the tour again from the first page: the flag goes back, and Root puts it up. */
+    fun retakeTour() {
+        toured = false
+        prefs?.edit()?.putBoolean("toured", false)?.apply()
+    }
+
     private var prefs: SharedPreferences? = null
 
     fun init(application: Application) {

@@ -211,6 +211,19 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
             }
 
             Group(4, open) {
+                Section("help")
+                Item(
+                    "welcome tour",
+                    "retake",
+                    note = "the intro again, from the first page",
+                ) {
+                    Settings.retakeTour()
+                    Feel.dial(view)
+                    onClose()
+                }
+            }
+
+            Group(5, open) {
                 Spacer(Modifier.height(40.dp))
                 Text(
                     "close",
