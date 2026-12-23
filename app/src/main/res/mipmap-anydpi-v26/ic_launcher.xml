@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The mark on cream. The foreground is a soft matte of the artwork (black at varying alpha), so it sits on the
-     background colour exactly as drawn, and doubles as the monochrome layer Android tints for themed icons. -->
+<!-- The mascot on its own dark paper. The foreground is the artwork with the paper knocked out to alpha, so it
+     composites back over icon_bg exactly as drawn, inside the safe circle at every launcher mask. The monochrome
+     layer is the same artwork as luminance, which is what Android tints for themed icons. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/icon_bg" />
     <foreground android:drawable="@mipmap/ic_fg" />
-    <monochrome android:drawable="@mipmap/ic_fg" />
+    <monochrome android:drawable="@mipmap/ic_mono" />
 </adaptive-icon>
