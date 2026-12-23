@@ -81,7 +81,10 @@ internal fun ConnectionsPage(open: Float, onClose: () -> Unit) {
             )
         } else BoxWithConstraints(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             val cols = if (all.size <= 4) 2 else 3
-            val cell = maxWidth / cols
+            // Read once, here: BoxWithConstraintsScope is a layout scope marker, so its members resolve only in
+            // this immediate content lambda — inside the loops below there is no implicit receiver for them.
+            val width = maxWidth
+            val cell = width / cols
             val rows = (all.size + cols - 1) / cols
             Box(Modifier.fillMaxWidth().height(cell * (rows * .95f + .5f))) {
                 all.forEachIndexed { i, f ->
@@ -90,7 +93,7 @@ internal fun ConnectionsPage(open: Float, onClose: () -> Unit) {
                         val h = abs(f.name.hashCode() % 1000) / 1000f
                         val row = i / cols
                         val alone = row == rows - 1 && all.size % cols == 1
-                        val x = if (alone) (maxWidth - cell) / 2 else cell * (i % cols)
+                        val x = if (alone) (width - cell) / 2 else cell * (i % cols)
                         val y = cell * (row * .95f + (i % cols % 2) * .28f + h * .14f)
                         Huddler(
                             f, i, (h - .5f) * 12f,
