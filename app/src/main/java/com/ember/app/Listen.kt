@@ -126,8 +126,8 @@ class ListenService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Stops the service only. The tile's saved switch is the caller's to change.
         if (intent?.action == STOP) {
-            Arm.off(this)
             stopSelf()
             return START_NOT_STICKY
         }
