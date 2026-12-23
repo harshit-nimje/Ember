@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -24,7 +25,6 @@ import java.util.concurrent.TimeUnit
  *
  * One object is one attempt. After [close] nothing more is reported.
  */
-@RequiresApi(29)
 @SuppressLint("MissingPermission")
 class Direct(context: Context) {
 
@@ -51,6 +51,7 @@ class Direct(context: Context) {
         return String(CharArray(chars) { set[r.nextInt(set.length)] })
     }
 
+    @RequiresApi(29)
     private fun config(network: String, pass: String, band: Int) =
         WifiP2pConfig.Builder().setNetworkName(network).setPassphrase(pass).setGroupOperatingBand(band).build()
 
@@ -64,7 +65,7 @@ class Direct(context: Context) {
     }
 
     /** Make a group and listen. [offer] gets null if this phone can't. */
-    fun host(offer: (Offer?) -> Unit, sink: Sink) {
+    fun host(fiveGhz: Boolean, offer: (Offer?) -> Unit, sink: Sink) {
         val m = manager
         val c = channel
         if (m == null || c == null) { offer(null); return }
@@ -72,30 +73,67 @@ class Direct(context: Context) {
         ctx.cacheDir.listFiles()?.forEach {
             if (it.name.startsWith("direct") && System.currentTimeMillis() - it.lastModified() > 3_600_000L) it.delete()
         }
-        val network = "DIRECT-em-" + random(6)
-        val pass = random(16)
+        fun listen(network: String, pass: String) {
+            if (closed) return
+            val s = try { ServerSocket(0) } catch (e: IOException) { offer(null); return }
+            server = s
+            val token = random(24)
+            Thread({ serve(s, token, sink) }, "ember-direct-in").start()
+            offer(Offer(network, pass, s.localPort, token))
+        }
 
-        fun create(band: Int, orElse: () -> Unit) {
+        fun action(ok: () -> Unit, no: () -> Unit) = object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                grouped = true
+                if (closed) leave() else ok()
+            }
+            override fun onFailure(reason: Int) { if (!closed) no() }
+        }
+
+        /** Before Android 10 the system names the group, and says what it chose a moment later. */
+        fun legacy(tries: Int) {
+            m.requestGroupInfo(c) { g ->
+                val name = g?.networkName
+                val pass = g?.passphrase
+                when {
+                    closed -> Unit
+                    name != null && pass != null -> listen(name, pass)
+                    tries > 0 -> main.postDelayed({ legacy(tries - 1) }, 300L)
+                    else -> offer(null)
+                }
+            }
+        }
+
+        fun create(bands: List<Int>) {
+            if (closed) return
             try {
-                m.createGroup(c, config(network, pass, band), object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() {
-                        grouped = true
-                        if (closed) { leave(); return }
-                        val s = try { ServerSocket(0) } catch (e: IOException) { offer(null); return }
-                        server = s
-                        val token = random(24)
-                        Thread({ serve(s, token, sink) }, "ember-direct-in").start()
-                        offer(Offer(network, pass, s.localPort, token))
-                    }
-                    override fun onFailure(reason: Int) { if (!closed) orElse() }
-                })
+                if (Build.VERSION.SDK_INT < 29) {
+                    m.createGroup(c, action({ legacy(10) }, { offer(null) }))
+                    return
+                }
+                val band = bands.firstOrNull() ?: run { offer(null); return }
+                val network = "DIRECT-em-" + random(6)
+                val pass = random(16)
+                m.createGroup(c, config(network, pass, band), action({ listen(network, pass) }, { create(bands.drop(1)) }))
             } catch (e: Exception) {
                 offer(null)
             }
         }
-        // 5 GHz is much faster where both the radio and the country allow it.
-        create(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ) {
-            create(WifiP2pConfig.GROUP_OWNER_BAND_AUTO) { offer(null) }
+
+        // 5 GHz is much faster, but only if the sender can hear it.
+        val bands = if (Build.VERSION.SDK_INT < 29) emptyList()
+        else listOf(
+            if (fiveGhz) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_2GHZ,
+            WifiP2pConfig.GROUP_OWNER_BAND_AUTO,
+        )
+        // A group left over from an earlier try makes every new one fail as busy.
+        try {
+            m.removeGroup(c, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() = create(bands)
+                override fun onFailure(reason: Int) = create(bands)
+            })
+        } catch (e: Exception) {
+            offer(null)
         }
     }
 
@@ -164,6 +202,7 @@ class Direct(context: Context) {
         fun broke(began: Boolean)
     }
 
+    @RequiresApi(29)
     fun join(offer: Offer, files: List<Outgoing>, from: Int, source: Source) {
         val m = manager
         val c = channel

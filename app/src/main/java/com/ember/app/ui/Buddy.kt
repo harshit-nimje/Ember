@@ -38,11 +38,13 @@ internal fun DrawScope.buddy(
 )
 
 /** A short arm like the ones that hug the files: clear at the shoulder, so it grows out of the body. */
-internal fun DrawScope.hugArm(c: Color, shoulder: Offset, hand: Offset, bend: Offset, u: Float) {
+internal fun DrawScope.hugArm(c: Color, shoulder: Offset, hand: Offset, bend: Offset, u: Float, alpha: Float = 1f) {
     val light = lerp(c, Color.White, .25f)
     drawPath(
         limb(shoulder, hand, bend, u * .21f, u * .19f),
-        Brush.linearGradient(listOf(c.copy(alpha = 0f), lerp(c, light, .5f), light), shoulder, hand),
+        Brush.linearGradient(
+            listOf(c.copy(alpha = 0f), lerp(c, light, .5f).copy(alpha = alpha), light.copy(alpha = alpha)), shoulder, hand,
+        ),
     )
 }
 
@@ -50,30 +52,21 @@ internal fun DrawScope.hugArm(c: Color, shoulder: Offset, hand: Offset, bend: Of
 internal fun gripAt(at: Offset, toward: Offset, u: Float): Offset {
     val d = toward - at
     val len = d.getDistance()
-    return if (len < u) at else at + d / len * (u * 1.15f)
+    return if (len < u) at else at + d / len * (u * .8f)   // just past the body: the arms stay short
 }
 
-/** Two stubby arms growing out of the body, like the ones that hug the files, holding the wire. */
+/** The same short arms as everywhere else, turned towards the wire. */
 internal fun DrawScope.holdWire(c: Color, at: Offset, toward: Offset, u: Float, t: Float, alpha: Float = 1f) {
     val d = toward - at
     val len = d.getDistance()
     if (len < u) return
     val dir = d / len
     val side = Offset(-dir.y, dir.x)
-    val light = lerp(c, Color.White, .25f)
-    val tug = dir * (kotlin.math.sin(t * 9f) * u * .04f)
+    val tug = dir * (kotlin.math.sin(t * 9f) * u * .03f)
     for (s in listOf(-1f, 1f)) {
-        val shoulder = at + side * (s * u * .75f) + dir * (u * .15f)
-        val hand = gripAt(at, toward, u) + side * (s * u * .16f) + tug
-        val bend = at + side * (s * u * 1.05f) + dir * (u * .8f)
-        // Clear at the shoulder so the arm melts into the body.
-        drawPath(
-            limb(shoulder, hand, bend, u * .24f, u * .2f),
-            Brush.linearGradient(
-                0f to c.copy(alpha = 0f), .45f to c.copy(alpha = alpha), 1f to light.copy(alpha = alpha),
-                start = shoulder, end = hand,
-            ),
+        hugArm(
+            c, at + side * (s * u * .82f) + dir * (u * .05f), gripAt(at, toward, u) + side * (s * u * .18f) + tug,
+            at + side * (s * u * 1.05f) + dir * (u * .55f), u, alpha,
         )
     }
 }
-

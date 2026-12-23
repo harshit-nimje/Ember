@@ -2,6 +2,7 @@ package com.ember.app
 
 import android.content.Context
 import android.location.LocationManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.net.Uri
 import android.os.Handler
@@ -136,6 +137,7 @@ class Courier(context: Context, private val out: Out) {
     private var beat: Runnable? = null      // receiver: "still saving" while a file is copied
 
     private var wide = false                // the link has reached its fast radio
+    private var tapWait: Runnable? = null  // sender: the beat between a tap and asking
     private var direct: Direct? = null      // our own Wi-Fi Direct road, when Nearby stays slow
     private var awaitingOffer = false
     private var wanted: String? = null      // sender: public id to link to again, once it is found afresh
@@ -272,9 +274,23 @@ class Courier(context: Context, private val out: Out) {
     fun touched(h: Handshake) {
         // Never a silent no-op: the page is already saying "linking", so a dead end has to say so too.
         if (role != Role.SEND) { out.retry("Not looking for phones yet. Try again."); return }
-        hand = h
-        connectIfReady()
-        if (!requested) rescanSoon()
+        // Asking the instant the tap reads can beat the other phone to it, and costs a whole retry.
+        cancelTap()
+        val go = Runnable {
+            tapWait = null
+            if (role == Role.SEND) {
+                hand = h
+                connectIfReady()
+                if (!requested) rescanSoon()
+            }
+        }
+        tapWait = go
+        main.postDelayed(go, TAP_SETTLE_MS)
+    }
+
+    private fun cancelTap() {
+        tapWait?.let { main.removeCallbacks(it) }
+        tapWait = null
     }
 
     /**
@@ -391,7 +407,8 @@ class Courier(context: Context, private val out: Out) {
         waiting = give
         awaitingOffer = true
         main.postDelayed(give, OFFER_MS)
-        client.sendPayload(to, Payload.fromBytes(bytesOf(Offer.ASK.code)))
+        val five = ctx.getSystemService(WifiManager::class.java)?.is5GHzBandSupported == true
+        client.sendPayload(to, Payload.fromBytes(bytesOf((if (five) Offer.ASK else Offer.ASK_24).code)))
     }
 
     private fun withoutDirect(to: String) {
@@ -443,12 +460,11 @@ class Courier(context: Context, private val out: Out) {
         })
     }
 
-    @RequiresApi(29)
-    private fun hostDirect(from: String) {
+    private fun hostDirect(from: String, fiveGhz: Boolean) {
         closeDirect()
         val d = Direct(ctx)
         direct = d
-        d.host({ offer ->
+        d.host(fiveGhz, { offer ->
             val reply = offer?.encode() ?: bytesOf(Offer.NO.code)
             if (offer == null) closeDirect()
             client.sendPayload(from, Payload.fromBytes(reply))
@@ -479,6 +495,7 @@ class Courier(context: Context, private val out: Out) {
     }
 
     private fun clearTransfer() {
+        cancelTap()
         finished = false
         wide = false; unhold()
         began = false; main.removeCallbacks(deaf); main.removeCallbacks(mute)
@@ -536,6 +553,7 @@ class Courier(context: Context, private val out: Out) {
     /** A phone in the ring was tapped. No shared secret, so the link is open (see [Wire.OPEN]). */
     fun linkTo(endpointId: String) {
         if (role != Role.SEND || requested) return
+        cancelTap()
         requested = true
         hand = null
         request(endpointId)
@@ -817,11 +835,8 @@ class Courier(context: Context, private val out: Out) {
             out.cancelled()
             return
         }
-        if (b.size == 1 && b[0] == Offer.ASK.code.toByte()) {
-            if (role == Role.RECEIVE && peerOk) {
-                if (Build.VERSION.SDK_INT >= 29) hostDirect(from)
-                else client.sendPayload(from, Payload.fromBytes(bytesOf(Offer.NO.code)))
-            }
+        if (b.size == 1 && (b[0] == Offer.ASK.code.toByte() || b[0] == Offer.ASK_24.code.toByte())) {
+            if (role == Role.RECEIVE && peerOk) hostDirect(from, b[0] == Offer.ASK.code.toByte())
             return
         }
         if (b.size == 1 && b[0] == Offer.NO.code.toByte()) {
@@ -1048,6 +1063,7 @@ class Courier(context: Context, private val out: Out) {
         const val SERVICE_ID = "com.ember.app.v1"
         const val TOUCH_WINDOW_MS = 20_000L
         private const val STOP_SETTLE_MS = 250L
+        private const val TAP_SETTLE_MS = 600L
         private const val RESCAN_MS = 4_000L
         private const val STALL_MS = 12_000L
         private const val ACCEPT_MS = 25_000L

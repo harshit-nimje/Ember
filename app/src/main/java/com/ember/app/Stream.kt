@@ -17,7 +17,7 @@ import java.io.OutputStream
 /** Which road to try. Kept pure so the choice is testable. */
 object Road {
     /** Below this the time to set up a group costs more than it saves. */
-    const val WORTH_BYTES = 1_000_000L
+    const val WORTH_BYTES = 300_000L
 
     /** Only the first try asks Nearby to take over the radios; a retry asks for nothing special. */
     fun disruptive(attempt: Int): Boolean = attempt <= 1
@@ -31,6 +31,8 @@ class Offer(val network: String, val pass: String, val port: Int, val token: Str
 
     companion object {
         const val ASK = 'Q'
+        /** [ASK] from a phone with no 5 GHz radio: it can't join a 5 GHz group. */
+        const val ASK_24 = 'q'
         const val TYPE = 'D'
         const val NO = 'N'
 
