@@ -105,7 +105,7 @@ and save folder the Kotlin app already wrote. The build takes its font and icon 
 cd desktop-rs && cargo build --release     # ember.exe in target/release
 ```
 
-The workflow builds it on `windows-2022` (windres from MSYS2 for `icon.rc`) and attaches the exe to the same
+The workflow builds it on `windows-2022` (mingw's windres for `icon.rc`) and attaches the exe to the same
 release as the APK.
 
 ## Files
