@@ -102,10 +102,12 @@ fun laptop(g: Graphics2D, x: Double, y: Double, u: Double) {
     g.fill(RoundRectangle2D.Double(x - w * 0.62, top + h, w * 1.24, u * 0.22, u * 0.2, u * 0.2))
 }
 
-private enum class Page { HOME, LINKING, MOVING, DONE }
+private enum class Page { HOME, LINKING, MOVING, DONE, SETTINGS }
 
 /** Desktop layout: devices down the left, your orb and the files on the right, buttons where a mouse expects them. */
 class Stage : JPanel(), Lan.Watch {
+    var settings: () -> List<Triple<String, String, () -> Unit>> = { emptyList() }
+    var update: Pair<String, () -> Unit>? = null
     var peers = mapOf<String, LanPeer>()
     var send: (InetSocketAddress, List<File>) -> Unit = { _, _ -> }
     var cancel: () -> Unit = {}
@@ -179,7 +181,7 @@ class Stage : JPanel(), Lan.Watch {
         }
 
     fun demo(what: String) {
-        if (what == "send") files += File("desktop/Main.kt")
+        if (what == "send") files += listOf("desktop/Main.kt", "desktop/App.kt", "desktop/ember.png", "desktop/ember.ico").map { File(it) }
         if (what == "catch") { catching = true; reach = 1.0; files += File("desktop/Main.kt") }
     }
 
@@ -246,6 +248,20 @@ class Stage : JPanel(), Lan.Watch {
         links += r to run
     }
 
+    private fun card(g0: Graphics2D, f: File, cx: Double, cy: Double, i: Int) {
+        val spots = arrayOf(-78 to 30, 78 to 34, -46 to -70, 48 to -74, -104 to -20, 106 to -16, 0 to -100)
+        val (dx, dy) = spots[i]
+        val g = g0.create() as Graphics2D
+        g.translate(cx + dx, cy + dy + sin(t * 2 + i) * 3)
+        g.rotate(dx * .0022 + sin(t * 1.6 + i) * .03)
+        g.color = mix(INK, ORB, .08 + i * .04)
+        g.fill(RoundRectangle2D.Double(-23.0, -29.0, 46.0, 58.0, 9.0, 9.0))
+        g.color = PAPER.a(.25)
+        g.fill(Path2D.Double().apply { moveTo(9.0, -29.0); lineTo(23.0, -15.0); lineTo(9.0, -15.0); closePath() })
+        text(g, f.extension.take(4).lowercase(), 0.0, 17.0, 14, PAPER)
+        g.dispose()
+    }
+
     private fun size(b: Long) = if (b >= 1 shl 20) "%.1f MB".format(b / 1048576.0) else "${(b + 1023) / 1024} KB"
 
     override fun paintComponent(gr: Graphics) {
@@ -274,13 +290,21 @@ class Stage : JPanel(), Lan.Watch {
 
         val cx = side + (width - side) / 2; val oy = height * .34
         glow(g, cx, oy, (width - side) * .7, ORB.a(.07))
-        mascot(g, ORB, cx, oy, 54.0 + 8 * reach, t, if (catching || page == Page.DONE) 1 else 0, reach)
-        // Files ride on its head, as they do on the phone.
-        files.take(5).forEachIndexed { i, _ ->
-            val y = oy - 80 - i * 13 - reach * 14; val x = cx + sin(t * 2 + i) * 2.5 - 20
-            g.color = mix(INK, ORB, i * .08); g.fill(RoundRectangle2D.Double(x, y, 40.0, 11.0, 5.0, 5.0))
-        }
+        val pile = if (page == Page.SETTINGS) 0 else min(files.size, 7)
+        // Behind the body: the upper cards. In front, after it: the two it hugs.
+        for (i in pile - 1 downTo 2) card(g, files[i], cx, oy, i)
+        mascot(g, ORB, cx, oy, 54.0 + 8 * reach, t, if (catching || page == Page.DONE) 1 else 0,
+            max(reach, if (pile > 0) .35 else 0.0))
+        for (i in 0 until min(pile, 2)) card(g, files[i], cx, oy, i)
         val low = height - 70.0
+        if (!busy() && question == null) {
+            val label = if (page == Page.SETTINGS) "back" else "settings"
+            text(g, label, width - 20.0, 32.0, 15, dim, 1.0)
+            links += Rectangle2D.Double(width - 90.0, 12.0, 80.0, 28.0) to {
+                page = if (page == Page.SETTINGS) Page.HOME else Page.SETTINGS
+            }
+            update?.let { (v, run) -> button(g, "update to $v", width - 100.0, 46.0, 160.0, true, run) }
+        }
         when {
             question != null -> {
                 text(g, question!!, cx, oy + 120, 20, INK)
@@ -296,6 +320,15 @@ class Stage : JPanel(), Lan.Watch {
                 g.color = ORB; g.fill(RoundRectangle2D.Double(cx - w / 2, oy + 134, w * f, 6.0, 6.0, 6.0))
                 if (page == Page.MOVING) text(g, "${(f * 100).toInt()}%  ·  ${size(speed.toLong())}/s", cx, oy + 168, 14, dim)
                 button(g, "cancel", cx, low, 120.0, false) { stop() }
+            }
+            page == Page.SETTINGS -> {
+                val x0 = side + 40; val x1 = width - 40.0; var y = oy + 80
+                settings().forEach { (label, value, run) ->
+                    text(g, label, x0, y, 15, INK, 0.0)
+                    text(g, value.takeLast(34), x1, y, 15, ORB, 1.0)
+                    links += Rectangle2D.Double(x0, y - 22, x1 - x0, 32.0) to run
+                    y += 36
+                }
             }
             page == Page.DONE -> {
                 text(g, if (sending) "sent" else "received", cx, oy + 120, 30, INK)
@@ -329,7 +362,7 @@ class Stage : JPanel(), Lan.Watch {
 }
 
 /** Windows' own Wi-Fi Direct access point: no router, no internet. Lives as long as the PowerShell process. */
-private object Hotspot {
+object Hotspot {
     private var process: Process? = null
     val ssid = Offline.PREFIX + (System.getenv("COMPUTERNAME") ?: "PC").take(12)
     val on get() = process?.isAlive == true
@@ -365,7 +398,7 @@ private object Hotspot {
 }
 
 private fun openFolder() {
-    runCatching { Desktop.getDesktop().open(File(System.getProperty("user.home"), "Downloads/Ember").apply { mkdirs() }) }
+    runCatching { Desktop.getDesktop().open(Prefs.saveTo.apply { mkdirs() }) }
 }
 
 /** Windows' everyday Explorer picker. AWT's dialog is the old one, so ask .NET; fall back to AWT elsewhere. */
@@ -431,34 +464,61 @@ fun main(args: Array<String>) {
             kotlin.system.exitProcess(0)
         }
         val frame = JFrame("Ember")
+        if (!firstInstance { frame.isVisible = true; frame.extendedState = Frame.NORMAL; frame.toFront() })
+            kotlin.system.exitProcess(0)
         frame.add(stage)
-        frame.minimumSize = Dimension(720, 520)
-        Stage::class.java.getResourceAsStream("/ember.png")?.let { frame.iconImage = javax.imageio.ImageIO.read(it) }; frame.setSize(900, 600); frame.setLocationRelativeTo(null)
-        frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
-        frame.isVisible = true // window first: nothing the network does may keep it off the screen
-        val lan = runCatching {
-            Lan(
-                name = System.getenv("COMPUTERNAME") ?: "PC",
-                kind = "pc",
-                colour = ORB.rgb and 0xFFFFFF,
-                home = File(System.getProperty("user.home"), "Ember"),
-                dir = File(System.getProperty("user.home"), "Downloads/Ember"),
-                peers = { p -> SwingUtilities.invokeLater { stage.peers = p } },
-                ask = { q -> stage.ask(q) },
-                log = { m -> say(m) },
+        frame.minimumSize = Dimension(720, 600)
+        frame.setSize(900, 640); frame.setLocationRelativeTo(null)
+        val icon = javax.imageio.ImageIO.read(Stage::class.java.getResource("/ember.png")!!)
+        frame.iconImage = icon
+        tray(frame, icon)
+        frame.isVisible = "--tray" !in args // window first: nothing the network does may keep it off the screen
+        var lan: Lan? = null
+        fun connect() {
+            lan?.close()
+            stage.peers = emptyMap()
+            lan = runCatching {
+                Lan(
+                    name = Prefs.name,
+                    kind = "pc",
+                    colour = ORB.rgb and 0xFFFFFF,
+                    home = File(System.getProperty("user.home"), "Ember"),
+                    dir = Prefs.saveTo,
+                    peers = { p -> SwingUtilities.invokeLater { stage.peers = p } },
+                    ask = { q -> SwingUtilities.invokeLater { frame.isVisible = true }; stage.ask(q) },
+                    log = { m -> say(m) },
+                ).also { it.watch = stage; it.start() }
+            }.onFailure {
+                say("lan: " + it.stackTraceToString())
+                stage.say("lan: ${it.message}")
+            }.getOrNull()
+        }
+        connect()
+        stage.cancel = { lan?.cancel() }
+        stage.send = { to, files -> lan?.send(to, files.map { f -> Lan.Item(f.name, f.length()) { f.inputStream() } }) }
+        fun yes(b: Boolean) = if (b) "on" else "off"
+        stage.settings = {
+            listOf(
+                Triple("name", Prefs.name) {
+                    JOptionPane.showInputDialog(frame, "Name other devices see", Prefs.name)
+                        ?.takeIf { it.isNotBlank() }?.let { Prefs.name = it; connect() }
+                    Unit
+                },
+                Triple("close button", if (Prefs.tray) "hides to tray" else "quits") { Prefs.tray = !Prefs.tray },
+                Triple("start with Windows", yes(Prefs.startup)) { Prefs.startup = !Prefs.startup; applyStartup() },
+                Triple("offline mode when no Wi-Fi", yes(Prefs.autoOffline)) { Prefs.autoOffline = !Prefs.autoOffline },
+                Triple("save files to", Prefs.saveTo.path) {
+                    val c = JFileChooser(Prefs.saveTo).apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
+                    if (c.showOpenDialog(frame) == JFileChooser.APPROVE_OPTION) { Prefs.saveTo = c.selectedFile; connect() }
+                },
+                Triple("trusted devices", "forget all") {
+                    File(System.getProperty("user.home"), "Ember/lan.trusted").delete()
+                    stage.say("next transfer from each device asks again")
+                },
+                Triple("version", Update.current) {},
             )
-        }.onFailure {
-            say("lan: " + it.stackTraceToString())
-            stage.say("lan: ${it.message}")
-        }.getOrNull() ?: return@invokeLater
-        lan.watch = stage
-        stage.cancel = lan::cancel
-        stage.send = { to, files ->
-            lan.send(to, files.map { f -> Lan.Item(f.name, f.length()) { f.inputStream() } })
         }
-        runCatching { lan.start() }.onFailure {
-            say("start: " + it.stackTraceToString())
-            stage.say("lan: ${it.message}")
-        }
+        watchNetwork { stage.say(it) }
+        Update.check { v, url -> stage.update = v to { Update.install(url) { stage.say(it) }; Unit } }
     }
 }

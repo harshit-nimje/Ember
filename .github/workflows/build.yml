@@ -83,3 +83,34 @@ jobs:
 
           \`adb install -r $name\`" \
             --latest
+
+  desktop:
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - name: Build the installer
+        shell: bash
+        run: |
+          v=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          # the desktop app has its own line: 1.<android minor>.<android patch>, so 3.1.0 ships as 1.1.0
+          d="1.${v#*.}"
+          curl -sSLo k.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+          jar xf k.zip
+          mkdir in
+          ./kotlinc/bin/kotlinc.bat app/src/main/java/com/ember/app/Lan.kt desktop/Main.kt desktop/App.kt -include-runtime -d in/ember.jar
+          echo "v$v-b${{ github.run_number }}" > version.txt
+          jar uf in/ember.jar version.txt -C desktop serif.ttf -C desktop ember.png
+          jpackage --type exe --name Ember --app-version "$d" --vendor Ember --icon desktop/ember.ico --input in --main-jar ember.jar --main-class MainKt --dest out --win-menu --win-shortcut --win-per-user-install --win-upgrade-uuid 7f3c2a10-5b8e-4d1a-9c4f-e2b6a1d0c935
+          echo "tag=v$v-b${{ github.run_number }}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with: { name: Ember-windows-installer, path: out/*.exe }
+      - name: Attach to the release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$tag" >/dev/null 2>&1; then gh release upload "$tag" out/*.exe; fi

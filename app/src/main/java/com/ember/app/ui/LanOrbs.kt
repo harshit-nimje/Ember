@@ -195,7 +195,7 @@ internal fun LanOrbs(n: LanNeighbours, onPick: (LanPeer) -> Unit, modifier: Modi
                     buddy(Color(0xFF000000.toInt() or peer.colour), at, u, st, n.progress != null, .5f, 1f, dark, p.ink, p.accent)
                     if (peer.kind == "pc") laptopOnHead(p.ink.copy(alpha = .55f), at, u)
                 }
-                Text(
+                if (n.peers.size > 1) Text(
                     peer.name.take(10), color = p.ink.copy(alpha = .45f),
                     fontFamily = Type.serif(300, italic = true), fontStyle = FontStyle.Italic, fontSize = 11.sp,
                     maxLines = 1,

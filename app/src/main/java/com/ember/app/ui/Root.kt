@@ -613,18 +613,19 @@ fun Root(vm: TapViewModel) {
             )
         }
 
+        // Other devices on this network ride along as extra mascots once the orb is up in send state.
+        if (phase is Phase.Send && cover < 1f) {
+            LanOrbs(
+                lan, { vm.linkLan(it) { items -> lan.send(it.at, items) } },
+                Modifier.align(Alignment.TopCenter).padding(top = 128.dp)
+                    .graphicsLayer { translationX = side * pageW * .42f; alpha = 1f - cover },
+            )
+        }
         // The page behind the orb. Composed only while some of it is on screen, and sliding on the very value
         // the finger wrote, so a swipe that is let go early goes back without a jump.
         SettingsSheet(open = sheet, onClose = { sideWanted = 0 }, vm = vm)
         ConnectionsPage(open = friends, onClose = { sideWanted = 0 })
 
-        // Other devices on this network ride along as extra mascots once the orb is up in send state.
-        if (phase is Phase.Send) {
-            LanOrbs(
-                lan, { vm.linkLan(it) { items -> lan.send(it.at, items) } },
-                Modifier.align(Alignment.TopCenter).padding(top = 128.dp),
-            )
-        }
         LanAsk(lan)
 
         // Not over a share that opened the app: that person came to send something.
