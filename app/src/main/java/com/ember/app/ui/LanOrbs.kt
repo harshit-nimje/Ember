@@ -1,6 +1,15 @@
 package com.ember.app.ui
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiNetworkSpecifier
+import android.os.Build
 import android.os.Handler
+import android.os.PatternMatcher
+import androidx.annotation.RequiresApi
+import com.ember.app.Offline
 import android.os.Looper
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -107,7 +116,40 @@ internal class LanNeighbours {
 
     fun send(to: InetSocketAddress, items: List<Lan.Item>) { lan?.send(to, items) }
     fun cancel() { lan?.cancel() }
-    fun close() { lan?.close(); lan = null }
+    fun close() { leave(); lan?.close(); lan = null }
+
+    private var joined: ConnectivityManager.NetworkCallback? = null
+    private var net: ConnectivityManager? = null
+
+    /** Join the PC's own network. Android shows one sheet to approve it, like pairing. */
+    @RequiresApi(29)
+    fun findPc(cm: ConnectivityManager) {
+        leave()
+        line = "looking for your PC…"
+        val spec = WifiNetworkSpecifier.Builder()
+            .setSsidPattern(PatternMatcher(Offline.PREFIX, PatternMatcher.PATTERN_PREFIX))
+            .setWpa2Passphrase(Offline.PASS).build()
+        val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).setNetworkSpecifier(spec).build()
+        val main = Handler(Looper.getMainLooper())
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { main.post { cm.bindProcessToNetwork(network); restart() } }
+            override fun onUnavailable() { main.post { line = "no PC found. press go offline on it" } }
+            override fun onLost(network: Network) { main.post { leave(); restart() } }
+        }
+        net = cm
+        joined = callback
+        runCatching { cm.requestNetwork(request, callback) }.onFailure { line = "couldn't look for your PC" }
+    }
+
+    private fun restart() { lan?.close(); peers = emptyMap(); start() }
+
+    private fun leave() {
+        val callback = joined ?: return
+        joined = null
+        net?.bindProcessToNetwork(null)
+        runCatching { net?.unregisterNetworkCallback(callback) }
+    }
 
     fun reply(yes: Boolean) { answer?.complete(yes); answer = null; question = null }
 }
@@ -118,8 +160,20 @@ internal class LanNeighbours {
  */
 @Composable
 internal fun LanOrbs(n: LanNeighbours, onPick: (LanPeer) -> Unit, modifier: Modifier = Modifier) {
-    if (n.peers.isEmpty()) return
     val p = LocalPalette.current
+    val ctx = LocalContext.current
+    if (n.peers.isEmpty()) {
+        if (Build.VERSION.SDK_INT >= 29) Text(
+            "no Wi-Fi? find my PC", color = p.accent, fontFamily = Type.serif(300, italic = true),
+            fontStyle = FontStyle.Italic, fontSize = 15.sp,
+            modifier = modifier
+                .clickable(remember { MutableInteractionSource() }, indication = null) {
+                    n.findPc(ctx.getSystemService(ConnectivityManager::class.java))
+                }
+                .padding(12.dp),
+        )
+        return
+    }
     val dark = p.paper.luminance() < .5f
     val states = remember { mutableMapOf<String, MascotState>() }
     Alive { states.values }

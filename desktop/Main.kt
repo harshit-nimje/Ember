@@ -1,5 +1,6 @@
 import com.ember.app.Lan
 import com.ember.app.LanPeer
+import com.ember.app.Offline
 import java.awt.*
 import java.awt.datatransfer.DataFlavor
 import java.awt.dnd.*
@@ -15,10 +16,11 @@ import kotlin.math.*
 // The phone's dark palette. The orb colour is rolled per launch, the same way the phone rolls it per boot.
 val PAPER = Color(0x07080A); val INK = Color(0xE8EAEE)
 val ORB: Color by lazy {
-    val p = java.util.prefs.Preferences.userRoot().node("ember")
-    var c = p.getInt("colour", 0)
-    if (c == 0) { c = Color.HSBtoRGB(Math.random().toFloat(), .60f, .96f) and 0xFFFFFF; p.putInt("colour", c) }
-    Color(c)
+    val f = File(System.getProperty("user.home"), "Ember/colour")
+    Color(runCatching { f.readText().trim().toInt() }.getOrElse {
+        (Color.HSBtoRGB(Math.random().toFloat(), .60f, .96f) and 0xFFFFFF)
+            .also { c -> runCatching { f.parentFile.mkdirs(); f.writeText("$c") } }
+    })
 }
 
 fun Color.a(alpha: Double) = Color(red, green, blue, (alpha.coerceIn(0.0, 1.0) * 255).toInt())
@@ -265,11 +267,9 @@ class Stage : JPanel(), Lan.Watch {
         }
         if (peers.isEmpty()) listOf("looking…", "open Ember on your phone", "and drag the orb up or down")
             .forEachIndexed { i, s -> text(g, s, 20.0, 80.0 + i * 20, 13, dim, 0.0) }
-        text(g, "no Wi-Fi? turn on your phone's", 20.0, height - 76.0, 12, dim, 0.0)
-        text(g, "hotspot and join it from here", 20.0, height - 58.0, 12, dim, 0.0)
-        text(g, "open Wi-Fi settings", 20.0, height - 30.0, 13, ORB, 0.0)
-        links += Rectangle2D.Double(16.0, height - 48.0, 170.0, 28.0) to {
-            runCatching { ProcessBuilder("explorer.exe", "ms-availablenetworks:").start() }; Unit
+        text(g, "no Wi-Fi around?", 20.0, height - 76.0, 12, dim, 0.0)
+        button(g, if (Hotspot.on) "stop offline mode" else "go offline", side / 2, height - 62.0, side - 32, false) {
+            Hotspot.toggle { say(it) }
         }
 
         val cx = side + (width - side) / 2; val oy = height * .34
@@ -325,6 +325,42 @@ class Stage : JPanel(), Lan.Watch {
         }
         note?.takeIf { t < noteUntil }?.let { text(g, it, cx, height - 12.0, 13, dim) }
         g.dispose()
+    }
+}
+
+/** Windows' own Wi-Fi Direct access point: no router, no internet. Lives as long as the PowerShell process. */
+private object Hotspot {
+    private var process: Process? = null
+    val ssid = Offline.PREFIX + (System.getenv("COMPUTERNAME") ?: "PC").take(12)
+    val on get() = process?.isAlive == true
+
+    fun toggle(said: (String) -> Unit) {
+        if (on) { process?.destroy(); process = null; return said("offline mode off") }
+        val script = """
+            [void][Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher,Windows.Devices.WiFiDirect,ContentType=WindowsRuntime]
+            [void][Windows.Security.Credentials.PasswordCredential,Windows.Security.Credentials,ContentType=WindowsRuntime]
+            ${'$'}p = New-Object Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher
+            ${'$'}a = ${'$'}p.Advertisement
+            ${'$'}a.IsAutonomousGroupOwnerEnabled = ${'$'}true
+            ${'$'}a.LegacySettings.IsEnabled = ${'$'}true
+            ${'$'}a.LegacySettings.Ssid = '${ssid.replace("'", "")}'
+            ${'$'}c = New-Object Windows.Security.Credentials.PasswordCredential
+            ${'$'}c.Password = '${Offline.PASS}'
+            ${'$'}a.LegacySettings.Passphrase = ${'$'}c
+            ${'$'}p.Start(); Start-Sleep 2; Write-Output ${'$'}p.Status
+            [void][Console]::In.ReadLine(); ${'$'}p.Stop()
+        """.trimIndent()
+        kotlin.concurrent.thread {
+            val ok = runCatching {
+                val p = ProcessBuilder("powershell", "-NoProfile", "-Command", script.lines().joinToString("; ")).start()
+                process = p
+                p.inputStream.bufferedReader().readLine()?.trim() == "Started"
+            }.getOrDefault(false)
+            if (!ok) { process?.destroy(); process = null }
+            SwingUtilities.invokeLater {
+                said(if (ok) "offline: on your phone, tap \"find my PC\"" else "this PC's Wi-Fi can't do offline mode")
+            }
+        }
     }
 }
 

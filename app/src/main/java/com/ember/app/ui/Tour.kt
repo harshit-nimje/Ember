@@ -94,12 +94,6 @@ internal fun Tour() {
             val breath = sin(beat * 2 * PI.toFloat())
             drawCircle(Brush.radialGradient(listOf(p.accent.copy(alpha = .14f), p.accent.copy(alpha = 0f)), at, u * 2.4f), u * 2.4f, at)
             buddy(p.accent, at, u, me, true, breath, 1f, dark, p.ink, p.accent)
-            if (step == Step.HELLO || step == Step.DONE) {
-                // One short wave. Every point is measured from the shoulder, so it can't fly off the body.
-                val swing = sin(beat * 4 * PI.toFloat()) * u * .1f
-                val shoulder = at + Offset(u * .8f, u * .15f)
-                hugArm(p.accent, shoulder, shoulder + Offset(u * .42f + swing, -u * .42f), shoulder + Offset(u * .55f, u * .05f), u)
-            }
             val friend = at + Offset(0f, -size.height * (.34f - .12f * near))
             if (near > .01f) buddy(p.ember, friend, u * .7f, pal, fly.value > .9f, breath, near.coerceIn(0f, 1f), dark, p.ink, p.accent)
             if ((step == Step.TOUCH || step == Step.DONE) && fly.value < 1f) {

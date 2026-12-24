@@ -13,6 +13,12 @@ import kotlin.concurrent.thread
 class LanPeer(val name: String, val at: InetSocketAddress, val kind: String, val colour: Int = 0xFF8A4C)
 
 /** Same-network road, shared by Android and desktop. Prototype: NOT encrypted. */
+/** Shared by both ends of the no-router road. The PC's network is SSID [PREFIX]xxxx. Public: not a secret. */
+object Offline {
+    const val PREFIX = "Ember-"
+    const val PASS = "ember-offline"
+}
+
 class Lan(
     private val name: String,
     private val kind: String,
@@ -116,13 +122,16 @@ class Lan(
             return
         }
         udp = sock
-        val cards = cards()
+        var cards = cards()
         log(if (cards.isEmpty()) "no network to talk on" else "on " + cards.joinToString { "${it.name} ${ipv4(it)}" })
         var joined = 0
         for (n in cards) if (runCatching { sock.joinGroup(InetSocketAddress(group, port), n) }.isSuccess) joined++
         if (cards.isNotEmpty() && joined == 0) log("could not join the group here")
         thread(isDaemon = true) {
             while (open) {
+                val now = cards()
+                for (n in now) if (cards.none { it.name == n.name }) runCatching { sock.joinGroup(InetSocketAddress(group, port), n) }
+                cards = now
                 val b = "EMBER4|$id|${server.localPort}|$kind|${colour and 0xFFFFFF}|$name".toByteArray()
                 for (n in cards) runCatching {
                     sock.networkInterface = n
