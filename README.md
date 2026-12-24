@@ -95,6 +95,19 @@ gradle :app:testDebugUnitTest :app:assembleDebug     # Gradle 8.9, JDK 17
 `compileSdk = 36` (Android 16) for `Notification.ProgressStyle`; `targetSdk` stays 35.
 The GitHub workflow runs the tests, builds the APK and attaches it to a release on every push to `main`.
 
+## Desktop (Windows)
+
+`desktop-rs/` is the Windows tray app, a Rust rewrite of the Kotlin desktop app it replaces. It speaks the same
+LAN beacon and transfer protocol as `Lan.kt`, so it works with the Android app, and it reads the name, colour
+and save folder the Kotlin app already wrote. The build takes its font and icon from `desktop/`.
+
+```bash
+cd desktop-rs && cargo build --release     # ember.exe in target/release
+```
+
+The workflow builds it on `windows-2022` (windres from MSYS2 for `icon.rc`) and attaches the exe to the same
+release as the APK.
+
 ## Files
 - `Pure.kt` handshake, NFC framing, proofs, batch slots, speed and heat maths (plain JVM,
   tested)

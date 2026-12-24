@@ -1,0 +1,20 @@
+[package]
+name = "ember"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+socket2 = "0.5"
+tiny-skia = "0.11"
+fontdue = "0.9"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+if-addrs = "0.13"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
