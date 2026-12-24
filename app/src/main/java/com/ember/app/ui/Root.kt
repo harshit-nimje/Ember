@@ -1,5 +1,6 @@
 package com.ember.app.ui
 
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.runtime.collectAsState
@@ -221,7 +222,8 @@ fun Root(vm: TapViewModel) {
     // The finger writes it while dragging; letting go past a third of the way settles that page open.
     var side by remember { mutableFloatStateOf(0f) }
     var sideWanted by remember { mutableIntStateOf(0) }
-    val lan = rememberLanNeighbours()
+    val lan = rememberLanNeighbours(vm)
+    SideEffect { vm.lanCancel = lan::cancel }
     var sideHeld by remember { mutableStateOf(false) }
     var pageW by remember { mutableIntStateOf(1) }
     LaunchedEffect(sideWanted, sideHeld) {
@@ -618,7 +620,10 @@ fun Root(vm: TapViewModel) {
 
         // Other devices on this network ride along as extra mascots once the orb is up in send state.
         if (phase is Phase.Send) {
-            LanOrbs(lan, Modifier.align(Alignment.TopCenter).padding(top = 128.dp))
+            LanOrbs(
+                lan, { vm.linkLan(it) { items -> lan.send(it.at, items) } },
+                Modifier.align(Alignment.TopCenter).padding(top = 128.dp),
+            )
         }
         LanAsk(lan)
 

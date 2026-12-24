@@ -2,6 +2,10 @@ package com.ember.app
 
 import java.io.*
 import java.net.*
+import java.security.*
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
@@ -17,7 +21,54 @@ class Lan(
     private val ask: (String) -> Boolean,
     private val log: (String) -> Unit,
     private val progress: (Float) -> Unit = {},
+    /** Where this device keeps its key and the keys it has accepted. */
+    private val home: File = dir,
 ) {
+    /** One transfer's life, byte counts included, for a page that draws more than a fraction. */
+    interface Watch {
+        fun moving(sending: Boolean, index: Int, count: Int, name: String, done: Long, total: Long)
+        fun ended(sending: Boolean, ok: Boolean, why: String, count: Int, name: String, bytes: Long, files: List<File>)
+    }
+
+    @Volatile var watch: Watch? = null
+    @Volatile private var live: Socket? = null
+    private var told = 0L
+
+    /** At most ten updates a second: one per read floods the ui thread and slows the copy itself. */
+    private fun tick(sending: Boolean, index: Int, count: Int, name: String, done: Long, total: Long) {
+        val now = System.nanoTime()
+        if (now - told < 100_000_000L && done < total) return
+        told = now
+        progress((done.toFloat() / total.coerceAtLeast(1L)).coerceIn(0f, 1f))
+        watch?.moving(sending, index, count, name, done, total)
+    }
+
+    /** Made once, kept. The other end remembers the public half, so it only has to ask the first time. */
+    private val keys: KeyPair by lazy {
+        val f = File(home.apply { mkdirs() }, "lan.key")
+        runCatching {
+            DataInputStream(f.inputStream()).use { i ->
+                val make = KeyFactory.getInstance("EC")
+                val pub = make.generatePublic(X509EncodedKeySpec(i.blob()))
+                KeyPair(pub, make.generatePrivate(PKCS8EncodedKeySpec(i.blob())))
+            }
+        }.getOrElse {
+            KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair().also { k ->
+                DataOutputStream(f.outputStream()).use { it.blob(k.public.encoded); it.blob(k.private.encoded) }
+            }
+        }
+    }
+
+    private fun DataInputStream.blob(): ByteArray {
+        val n = readInt()
+        require(n in 1..1024)
+        return ByteArray(n).also { readFully(it) }
+    }
+
+    private fun DataOutputStream.blob(b: ByteArray) { writeInt(b.size); write(b) }
+
+    fun cancel() { runCatching { live?.close() } }
+
     private val id = java.util.UUID.randomUUID().toString()
     private val server = ServerSocket(0)
     private val port = 53318
@@ -68,7 +119,7 @@ class Lan(
         if (cards.isNotEmpty() && joined == 0) log("could not join the group here")
         thread(isDaemon = true) {
             while (open) {
-                val b = "EMBER2|$id|${server.localPort}|$kind|$name".toByteArray()
+                val b = "EMBER3|$id|${server.localPort}|$kind|$name".toByteArray()
                 for (n in cards) runCatching {
                     sock.networkInterface = n
                     sock.send(DatagramPacket(b, b.size, group, port))
@@ -89,7 +140,7 @@ class Lan(
                 val p = DatagramPacket(buf, buf.size)
                 sock.receive(p)
                 val m = String(p.data, 0, p.length).split("|", limit = 5)
-                if (m.size == 5 && m[0] == "EMBER2" && m[1] != id) {
+                if (m.size == 5 && m[0] == "EMBER3" && m[1] != id) {
                     val peer = LanPeer(m[4], InetSocketAddress(p.address, m[2].toInt()), m[3])
                     seen["${peer.name} (${p.address.hostAddress})"] = peer to System.currentTimeMillis()
                     publish()
@@ -103,28 +154,45 @@ class Lan(
 
     private fun publish() = peers(seen.mapValues { it.value.first })
 
-    fun close() { open = false; udp?.close(); server.close() }
+    fun close() { open = false; cancel(); udp?.close(); server.close() }
 
     private fun receive(s: Socket) = s.use {
+        var started = false
+        var count = 0
+        var done = 0L
+        val got = mutableListOf<File>()
         runCatching {
             s.soTimeout = 60_000
             val i = DataInputStream(s.getInputStream().buffered())
             val o = DataOutputStream(s.getOutputStream())
+            val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            o.write(nonce); o.flush()
             val from = i.readUTF()
-            val count = i.readInt()
+            count = i.readInt()
             require(count in 1..1000)
-            val yes = ask("$from wants to send $count file(s)")
+            val total = i.readLong()
+            val pub = i.blob()
+            val proof = i.blob()
+            val genuine = Signature.getInstance("SHA256withECDSA").run {
+                initVerify(KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pub)))
+                update(nonce)
+                verify(proof)
+            }
+            require(genuine) { "bad key" }
+            val mark = Base64.getEncoder().encodeToString(pub)
+            val list = File(home.apply { mkdirs() }, "lan.trusted")
+            val known = list.exists() && mark in list.readLines()
+            val yes = live == null && (known || ask("$from wants to send $count file(s)"))
+            if (yes && !known) list.appendText("$mark\n")
+            if (yes) { live = s; started = true }
             o.writeBoolean(yes); o.flush()
             if (!yes) return@use
             progress(0f)
-            var done = 0L
-            var total = 0L
-            repeat(count) {
+            repeat(count) { index ->
                 // Never trust a remote file name as a path.
                 val clean = i.readUTF().substringAfterLast('/').substringAfterLast('\\')
                     .replace(Regex("[<>:\"|?*\\x00-\\x1f]"), "_").trim('.', ' ').ifEmpty { "file" }
                 var left = i.readLong()
-                total += left
                 var out = File(dir, clean)
                 var n = 1
                 while (out.exists()) out = File(dir, "${n++}-$clean")
@@ -136,50 +204,70 @@ class Lan(
                             val r = i.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
                             if (r < 0) throw EOFException()
                             f.write(buf, 0, r); left -= r; done += r
-                            if (total > 0) progress((done.toFloat() / total).coerceIn(0f, 1f))
+                            tick(false, index, count, clean, done, total)
                         }
                     }
                     check(part.renameTo(out))
                 } finally { part.delete() }
+                got += out
                 log("saved ${out.name}")
             }
             o.writeBoolean(true); o.flush()
             progress(-1f) // idle
-        }.onFailure { log("receive failed: ${it.message}"); progress(-1f) }
-        Unit
+            watch?.ended(false, true, "", count, got.last().name, done, got)
+        }.onFailure {
+            log("receive failed: ${it.message}"); progress(-1f)
+            if (started) watch?.ended(false, false, "Receive failed.", count, "", done, got)
+        }
+        if (live === s) live = null
     }
 
     class Item(val name: String, val size: Long, val open: () -> InputStream)
 
     fun send(to: InetSocketAddress, items: List<Item>) = thread {
+        val s = Socket()
+        if (live != null) return@thread log("busy")
+        live = s
+        val total = items.sumOf { it.size }
+        var done = 0L
+        var ok = false
+        var why = "Send failed. Same Wi-Fi?"
         runCatching {
-            Socket().use { s ->
+            s.use {
                 s.connect(to, 5000); s.soTimeout = 90_000
                 val o = DataOutputStream(s.getOutputStream().buffered(1 shl 18))
                 val i = DataInputStream(s.getInputStream())
-                o.writeUTF(name); o.writeInt(items.size); o.flush()
-                if (!i.readBoolean()) return@use log("declined")
+                val nonce = ByteArray(16).also { i.readFully(it) }
+                val proof = Signature.getInstance("SHA256withECDSA").run {
+                    initSign(keys.private); update(nonce); sign()
+                }
+                o.writeUTF(name); o.writeInt(items.size); o.writeLong(total)
+                o.blob(keys.public.encoded); o.blob(proof); o.flush()
+                if (!i.readBoolean()) { why = "Declined."; log("declined"); return@use }
                 log("sending…")
                 progress(0f)
-                val total = items.sumOf { it.size }.coerceAtLeast(1L)
-                var done = 0L
-                for (item in items) {
+                items.forEachIndexed { index, item ->
                     o.writeUTF(item.name); o.writeLong(item.size)
+                    var sent = 0L
                     item.open().use { input ->
                         val buf = ByteArray(1 shl 18)
                         while (true) {
                             val r = input.read(buf)
                             if (r < 0) break
-                            o.write(buf, 0, r); done += r
-                            progress((done.toFloat() / total).coerceIn(0f, 1f))
+                            o.write(buf, 0, r); done += r; sent += r
+                            tick(true, index, items.size, item.name, done, total)
                         }
                     }
-                    check(done >= 0) { "file changed" }
+                    // A size that moved would shift every byte after it.
+                    check(sent == item.size) { "file changed" }
                 }
                 o.flush()
-                log(if (i.readBoolean()) "sent" else "failed")
-                progress(-1f) // idle
+                ok = i.readBoolean()
+                log(if (ok) "sent" else "failed")
             }
-        }.onFailure { log("send failed: ${it.message}"); progress(-1f) }
+        }.onFailure { log("send failed: ${it.message}") }
+        progress(-1f) // idle
+        if (live === s) live = null
+        watch?.ended(true, ok, why, items.size, items.firstOrNull()?.name.orEmpty(), done, emptyList())
     }
 }

@@ -13,6 +13,7 @@ jobs:
           jar xf k.zip
           mkdir in
           ./kotlinc/bin/kotlinc.bat app/src/main/java/com/ember/app/Lan.kt desktop/Main.kt -include-runtime -d in/ember.jar
+          jar uf in/ember.jar -C desktop serif.ttf
           jpackage --type app-image --name Ember --input in --main-jar ember.jar --main-class MainKt --dest out
       - uses: actions/upload-artifact@v4
         with: { name: Ember-windows, path: out }

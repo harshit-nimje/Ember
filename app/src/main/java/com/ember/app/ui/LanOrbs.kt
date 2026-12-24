@@ -2,9 +2,6 @@ package com.ember.app.ui
 
 import android.os.Handler
 import android.os.Looper
-import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -50,15 +47,17 @@ private fun DrawScope.laptopOnHead(c: Color, at: Offset, u: Float) {
  * Nothing here is a page of its own: the orbs are the whole surface.
  */
 @Composable
-internal fun rememberLanNeighbours(): LanNeighbours {
+internal fun rememberLanNeighbours(watch: Lan.Watch): LanNeighbours {
     val ctx = LocalContext.current
     val main = remember { Handler(Looper.getMainLooper()) }
     val holder = remember { LanNeighbours() }
+    holder.watch = watch
     holder.peersFlow = { m -> main.post { holder.peers = m } }
     holder.questionFlow = { q, a -> main.post { holder.question = q; holder.answer = a } }
     holder.progressFlow = { f -> main.post { holder.progress = if (f < 0f) null else f } }
     holder.logFlow = { m -> main.post { holder.line = m } }
     holder.dir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "lan")
+    holder.home = ctx.filesDir
     holder.name = android.os.Build.MODEL ?: "phone"
     DisposableEffect(holder) {
         val lock = (ctx.getSystemService(android.content.Context.WIFI_SERVICE)
@@ -76,6 +75,8 @@ internal class LanNeighbours {
     var line by mutableStateOf("looking on this network…")
     var answer: CompletableFuture<Boolean>? = null
     var dir: File = File(".")
+    var home: File = File(".")
+    var watch: Lan.Watch? = null
     var name: String = "phone"
     var peersFlow: (Map<String, LanPeer>) -> Unit = {}
     var questionFlow: (String, CompletableFuture<Boolean>) -> Unit = { _, _ -> }
@@ -86,7 +87,7 @@ internal class LanNeighbours {
     fun start() {
         lan = runCatching {
             Lan(
-                name = name, kind = "phone", dir = dir,
+                name = name, kind = "phone", dir = dir, home = home,
                 peers = { m -> peersFlow(m) },
                 ask = { q ->
                     val a = CompletableFuture<Boolean>()
@@ -95,11 +96,12 @@ internal class LanNeighbours {
                 },
                 log = { m -> logFlow(m) },
                 progress = { f -> progressFlow(f) },
-            ).also { it.start() }
+            ).also { it.watch = watch; it.start() }
         }.getOrNull()
     }
 
     fun send(to: InetSocketAddress, items: List<Lan.Item>) { lan?.send(to, items) }
+    fun cancel() { lan?.cancel() }
     fun close() { lan?.close(); lan = null }
 
     fun reply(yes: Boolean) { answer?.complete(yes); answer = null; question = null }
@@ -107,31 +109,15 @@ internal class LanNeighbours {
 
 /**
  * Desktop and other phones on this network, drawn as small mascots beside the orb — a pc carries a
- * laptop on its head. Tap one and the files go straight over the wire.
+ * laptop on its head. Tap one and the queued files go to it.
  */
 @Composable
-internal fun LanOrbs(n: LanNeighbours, modifier: Modifier = Modifier) {
+internal fun LanOrbs(n: LanNeighbours, onPick: (LanPeer) -> Unit, modifier: Modifier = Modifier) {
     if (n.peers.isEmpty()) return
     val p = LocalPalette.current
-    val ctx = LocalContext.current
     val dark = p.paper.luminance() < .5f
     val states = remember { mutableMapOf<String, MascotState>() }
-    var target by remember { mutableStateOf<InetSocketAddress?>(null) }
     Alive { states.values }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val to = target ?: return@rememberLauncherForActivityResult
-        val items = uris.mapNotNull { uri ->
-            ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                if (!c.moveToFirst()) return@use null
-                val size = c.getColumnIndex(OpenableColumns.SIZE)
-                if (size < 0 || c.isNull(size)) return@use null
-                Lan.Item(c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)), c.getLong(size)) {
-                    ctx.contentResolver.openInputStream(uri)!!
-                }
-            }
-        }
-        if (items.isNotEmpty()) n.send(to, items)
-    }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
         n.peers.forEach { (label, peer) ->
             val st = states.getOrPut(label) { MascotState() }
@@ -141,10 +127,7 @@ internal fun LanOrbs(n: LanNeighbours, modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .width(64.dp)
                     .pointerInput(label) {
-                        detectTapGestures {
-                            target = peer.at
-                            picker.launch(arrayOf("*/*"))
-                        }
+                        detectTapGestures { onPick(peer) }
                     },
             ) {
                 Canvas(Modifier.size(44.dp)) {

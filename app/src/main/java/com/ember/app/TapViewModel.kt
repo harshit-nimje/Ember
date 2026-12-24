@@ -1,5 +1,10 @@
 package com.ember.app
 
+import java.io.File
+import android.webkit.MimeTypeMap
+import android.os.Build
+import android.net.wifi.WifiManager
+import android.content.Context
 import android.app.Application
 import android.net.Uri
 import android.nfc.NfcAdapter
@@ -69,7 +74,7 @@ sealed interface Phase {
     class Lost(val why: String, val files: List<Outgoing>) : Phase
 }
 
-class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
+class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out, Lan.Watch {
 
     private val _phase = MutableStateFlow<Phase>(Phase.NeedAccess)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
@@ -291,6 +296,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     }
 
     private fun cancelTransfer() {
+        stopLan()
         arrived = 0
         clearQueue()
         timeout?.cancel()
@@ -525,6 +531,102 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
         courier.linkTo(q[0].endpointId)
     }
 
+    // ---- same network: a computer, or a phone on this Wi-Fi ----------------------------------------
+
+    /** A LAN transfer owns the page. */
+    private var lanOn = false
+    private var lanLock: WifiManager.WifiLock? = null
+
+    /** A LAN mascot was tapped: same queue and same pages as [link]. */
+    fun linkLan(peer: LanPeer, send: (List<Lan.Item>) -> Unit) {
+        val page = _phase.value as? Phase.Send ?: return
+        if (busy()) return
+        if (page.files.isEmpty()) { say("Pick something to send first."); return }
+        clearQueue()
+        timeout?.cancel()
+        courier.stop()          // scanning for phones steals air time from the transfer
+        lanOn = true
+        holdWifi()
+        _phase.value = Phase.Linking(true, page.files)
+        val cr = getApplication<Application>().contentResolver
+        send(page.files.map { f -> Lan.Item(f.meta.name, f.meta.size) { cr.openInputStream(f.uri)!! } })
+    }
+
+    private fun holdWifi() {
+        val wifi = getApplication<Application>().getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+        val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        lanLock = wifi.createWifiLock(mode, "ember:lan").apply { acquire() }
+    }
+
+    private fun endLan() {
+        lanOn = false
+        lanLock?.let { if (it.isHeld) it.release() }
+        lanLock = null
+    }
+
+    private fun stopLan() {
+        if (!lanOn) return
+        endLan()
+        lanCancel?.invoke()
+    }
+
+    override fun moving(sending: Boolean, index: Int, count: Int, name: String, done: Long, total: Long) {
+        viewModelScope.launch {
+            // Incoming: the first bytes are what put this phone on the transfer page.
+            if (!lanOn) {
+                if (sending || busy()) return@launch
+                clearQueue()
+                courier.stop()
+                lanOn = true
+                holdWifi()
+            }
+            if (_phase.value !is Phase.Moving) {
+                meter.reset()
+                startedAt = SystemClock.elapsedRealtime()
+                timeout?.cancel()
+            }
+            meter.sample(SystemClock.elapsedRealtime(), done)
+            _phase.value = Phase.Moving(sending, index, count, name, done, total, meter.bytesPerSec)
+        }
+    }
+
+    override fun ended(
+        sending: Boolean, ok: Boolean, why: String, count: Int, name: String, bytes: Long, files: List<File>,
+    ) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            // Whole files are kept even if the batch broke part way.
+            val saved = withContext(Dispatchers.IO) {
+                files.map { f ->
+                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase())
+                        ?: "application/octet-stream"
+                    val meta = Meta(f.name, f.length(), mime)
+                    Files.save(app, Arrived(file = f), meta) to mime
+                }
+            }
+            if (!lanOn) return@launch      // cancelled: the page has already moved on
+            endLan()
+            if (!ok || saved.any { it.first == null }) {
+                failedAttempt(if (ok) "Couldn't save." else why)
+                return@launch
+            }
+            _phase.value = Phase.Done(
+                sending = sending,
+                count = count,
+                name = if (count == 1) name else "$count files",
+                bytes = bytes,
+                seconds = (SystemClock.elapsedRealtime() - startedAt) / 1000.0,
+                where = saved.singleOrNull()?.first,
+                mime = saved.firstOrNull()?.second ?: "application/octet-stream",
+                road = "same Wi-Fi",
+            )
+        }
+    }
+
+    /** How to close an incoming transfer; the page that owns the socket sets it. */
+    var lanCancel: (() -> Unit)? = null
+
     // ---- receiving ---------------------------------------------------------------------------------
 
     private fun touchedAsReceiver() {
@@ -566,6 +668,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out {
     fun cancel() {
         if (!busy()) return
         timeout?.cancel()
+        if (lanOn) { stopLan(); leave(); return }
         courier.cancel { disarm(); arrived = 0; Live.end(); leave() }
     }
 
