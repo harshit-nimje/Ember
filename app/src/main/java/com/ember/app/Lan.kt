@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /** Someone on this network. [kind] is "pc" or "phone", so the other end draws the right body. */
-class LanPeer(val name: String, val at: InetSocketAddress, val kind: String)
+class LanPeer(val name: String, val at: InetSocketAddress, val kind: String, val colour: Int = 0xFF8A4C)
 
 /** Same-network road, shared by Android and desktop. Prototype: NOT encrypted. */
 class Lan(
@@ -23,6 +23,10 @@ class Lan(
     private val progress: (Float) -> Unit = {},
     /** Where this device keeps its key and the keys it has accepted. */
     private val home: File = dir,
+    /** This device's orb, 0xRRGGBB, so the other end draws the same one. */
+    private val colour: Int = 0xFF8A4C,
+    /** A transfer with this device just succeeded. */
+    private val met: (String, Int) -> Unit = { _, _ -> },
 ) {
     /** One transfer's life, byte counts included, for a page that draws more than a fraction. */
     interface Watch {
@@ -119,7 +123,7 @@ class Lan(
         if (cards.isNotEmpty() && joined == 0) log("could not join the group here")
         thread(isDaemon = true) {
             while (open) {
-                val b = "EMBER3|$id|${server.localPort}|$kind|$name".toByteArray()
+                val b = "EMBER4|$id|${server.localPort}|$kind|${colour and 0xFFFFFF}|$name".toByteArray()
                 for (n in cards) runCatching {
                     sock.networkInterface = n
                     sock.send(DatagramPacket(b, b.size, group, port))
@@ -139,9 +143,9 @@ class Lan(
             while (open) runCatching {
                 val p = DatagramPacket(buf, buf.size)
                 sock.receive(p)
-                val m = String(p.data, 0, p.length).split("|", limit = 5)
-                if (m.size == 5 && m[0] == "EMBER3" && m[1] != id) {
-                    val peer = LanPeer(m[4], InetSocketAddress(p.address, m[2].toInt()), m[3])
+                val m = String(p.data, 0, p.length).split("|", limit = 6)
+                if (m.size == 6 && m[0] == "EMBER4" && m[1] != id) {
+                    val peer = LanPeer(m[5], InetSocketAddress(p.address, m[2].toInt()), m[3], m[4].toInt())
                     seen["${peer.name} (${p.address.hostAddress})"] = peer to System.currentTimeMillis()
                     publish()
                 }
@@ -168,6 +172,7 @@ class Lan(
             val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
             o.write(nonce); o.flush()
             val from = i.readUTF()
+            val theirs = i.readInt()
             count = i.readInt()
             require(count in 1..1000)
             val total = i.readLong()
@@ -185,7 +190,7 @@ class Lan(
             val yes = live == null && (known || ask("$from wants to send $count file(s)"))
             if (yes && !known) list.appendText("$mark\n")
             if (yes) { live = s; started = true }
-            o.writeBoolean(yes); o.flush()
+            o.writeBoolean(yes); o.writeUTF(name); o.writeInt(colour); o.flush()
             if (!yes) return@use
             progress(0f)
             repeat(count) { index ->
@@ -213,6 +218,7 @@ class Lan(
                 log("saved ${out.name}")
             }
             o.writeBoolean(true); o.flush()
+            met(from, theirs)
             progress(-1f) // idle
             watch?.ended(false, true, "", count, got.last().name, done, got)
         }.onFailure {
@@ -241,9 +247,11 @@ class Lan(
                 val proof = Signature.getInstance("SHA256withECDSA").run {
                     initSign(keys.private); update(nonce); sign()
                 }
-                o.writeUTF(name); o.writeInt(items.size); o.writeLong(total)
+                o.writeUTF(name); o.writeInt(colour); o.writeInt(items.size); o.writeLong(total)
                 o.blob(keys.public.encoded); o.blob(proof); o.flush()
-                if (!i.readBoolean()) { why = "Declined."; log("declined"); return@use }
+                val yes = i.readBoolean()
+                val peer = i.readUTF(); val theirs = i.readInt()
+                if (!yes) { why = "Declined."; log("declined"); return@use }
                 log("sending…")
                 progress(0f)
                 items.forEachIndexed { index, item ->
@@ -263,6 +271,7 @@ class Lan(
                 }
                 o.flush()
                 ok = i.readBoolean()
+                if (ok) met(peer, theirs)
                 log(if (ok) "sent" else "failed")
             }
         }.onFailure { log("send failed: ${it.message}") }

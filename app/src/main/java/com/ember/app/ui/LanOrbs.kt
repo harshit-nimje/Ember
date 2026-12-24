@@ -58,6 +58,8 @@ internal fun rememberLanNeighbours(watch: Lan.Watch): LanNeighbours {
     holder.logFlow = { m -> main.post { holder.line = m } }
     holder.dir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "lan")
     holder.home = ctx.filesDir
+    holder.colour = com.ember.app.Colour.of(ctx)
+    holder.main = { who, c -> main.post { com.ember.app.Friends.met(ctx, com.ember.app.Tag.encode("", c, who)) } }
     holder.name = android.os.Build.MODEL ?: "phone"
     DisposableEffect(holder) {
         val lock = (ctx.getSystemService(android.content.Context.WIFI_SERVICE)
@@ -76,6 +78,8 @@ internal class LanNeighbours {
     var answer: CompletableFuture<Boolean>? = null
     var dir: File = File(".")
     var home: File = File(".")
+    var colour = 0
+    var main: (String, Int) -> Unit = { _, _ -> }
     var watch: Lan.Watch? = null
     var name: String = "phone"
     var peersFlow: (Map<String, LanPeer>) -> Unit = {}
@@ -87,7 +91,8 @@ internal class LanNeighbours {
     fun start() {
         lan = runCatching {
             Lan(
-                name = name, kind = "phone", dir = dir, home = home,
+                name = name, kind = "phone", dir = dir, home = home, colour = colour,
+                met = { who, c -> main(who, c) },
                 peers = { m -> peersFlow(m) },
                 ask = { q ->
                     val a = CompletableFuture<Boolean>()
@@ -133,7 +138,7 @@ internal fun LanOrbs(n: LanNeighbours, onPick: (LanPeer) -> Unit, modifier: Modi
                 Canvas(Modifier.size(44.dp)) {
                     val at = Offset(size.width / 2f, size.height * .62f)
                     val u = size.width * .28f * grow.value
-                    buddy(p.ember, at, u, st, n.progress != null, .5f, 1f, dark, p.ink, p.accent)
+                    buddy(Color(0xFF000000.toInt() or peer.colour), at, u, st, n.progress != null, .5f, 1f, dark, p.ink, p.accent)
                     if (peer.kind == "pc") laptopOnHead(p.ink.copy(alpha = .55f), at, u)
                 }
                 Text(

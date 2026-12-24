@@ -14,7 +14,12 @@ import kotlin.math.*
 
 // The phone's dark palette. The orb colour is rolled per launch, the same way the phone rolls it per boot.
 val PAPER = Color(0x07080A); val INK = Color(0xE8EAEE)
-val ORB: Color = Color.getHSBColor(Math.random().toFloat(), .60f, .96f)
+val ORB: Color by lazy {
+    val p = java.util.prefs.Preferences.userRoot().node("ember")
+    var c = p.getInt("colour", 0)
+    if (c == 0) { c = Color.HSBtoRGB(Math.random().toFloat(), .60f, .96f) and 0xFFFFFF; p.putInt("colour", c) }
+    Color(c)
+}
 
 fun Color.a(alpha: Double) = Color(red, green, blue, (alpha.coerceIn(0.0, 1.0) * 255).toInt())
 fun mix(a: Color, b: Color, f: Double) = Color(
@@ -32,7 +37,7 @@ private fun glow(g: Graphics2D, x: Double, y: Double, r: Double, c: Color) {
 }
 
 /** The phone's body: same curves, tuft, flippers, feet and lit face. [mood]: 0 idle, 1 happy, -1 sad. */
-fun mascot(g0: Graphics2D, c: Color, x: Double, y: Double, u: Double, t: Double, mood: Int) {
+fun mascot(g0: Graphics2D, c: Color, x: Double, y: Double, u: Double, t: Double, mood: Int, reach: Double = 0.0) {
     val g = g0.create() as Graphics2D
     val warm = if (c.blue > c.red) Color(0xD8F6FF) else Color(0xFFD45A)
     val light = mix(c, warm, .35); val deep = mix(c, Color(0x3A0818), .28); val lit = mix(c, warm, .85)
@@ -57,8 +62,8 @@ fun mascot(g0: Graphics2D, c: Color, x: Double, y: Double, u: Double, t: Double,
         val swing = sin(t * (if (mood == 1) 12.0 else 2.4) + s) * (if (mood == 1) .16 else .035)
         val limbs = BasicStroke((u * .44).toFloat(), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
         body.add(Area(limbs.createStrokedShape(
-            QuadCurve2D.Double(x + s * .76 * rx, cy + .18 * ry, x + s * .98 * rx, cy + .25 * ry,
-                x + s * .98 * rx, cy + (.38 - swing) * ry))))
+            QuadCurve2D.Double(x + s * .76 * rx, cy + .18 * ry, x + s * (.98 + .35 * reach) * rx,
+                cy + (.25 - .3 * reach) * ry, x + s * (.98 + .42 * reach) * rx, cy + (.38 - swing - .95 * reach) * ry))))
         body.add(Area(limbs.createStrokedShape(
             Line2D.Double(x + s * .40 * rx, cy + .48 * ry, x + s * .43 * rx, cy + .68 * ry))))
     }
@@ -97,14 +102,16 @@ fun laptop(g: Graphics2D, x: Double, y: Double, u: Double) {
 
 private enum class Page { HOME, LINKING, MOVING, DONE }
 
+/** Desktop layout: devices down the left, your orb and the files on the right, buttons where a mouse expects them. */
 class Stage : JPanel(), Lan.Watch {
     var peers = mapOf<String, LanPeer>()
     var send: (InetSocketAddress, List<File>) -> Unit = { _, _ -> }
     var cancel: () -> Unit = {}
     private var page = Page.HOME
-    private var mode = 0                       // 1 send (orb high), -1 receive (orb low)
     private val files = mutableListOf<File>()
-    private var orbY = 0.0
+    private var selected: String? = null
+    private var catching = false
+    private var reach = 0.0
     private var t = 0.0
     private var note: String? = null
     private var noteUntil = 0.0
@@ -116,56 +123,41 @@ class Stage : JPanel(), Lan.Watch {
     private var speed = 0.0
     private var started = 0L
     private var seconds = 0.0
-    private var hover: String? = null
-    private var press: Point? = null
-    private var dragFrom = 0.0
     private var question: String? = null
     private var answer: CompletableFuture<Boolean>? = null
-    /** Clickable words drawn this frame. */
+    private var mouse = Point()
     private val links = mutableListOf<Pair<Rectangle2D, () -> Unit>>()
+    private val side = 240.0
 
-    private fun stop() = height * .17
-    private fun rest() = mode * -stop()
-    private fun orbR() = min(width, height) * .11
-    fun say(m: String) { note = m; noteUntil = t + 2.6 }
+    fun say(m: String) { note = m; noteUntil = t + 4 }
 
-    private fun spots() = peers.keys.sorted().mapIndexed { i, k ->
-        k to Point2D.Double(width * (i + 1.0) / (peers.size + 1), 92.0)
-    }
-    private fun peerAt(p: Point) =
-        if (mode != 1 || page != Page.HOME) null
-        else spots().firstOrNull { it.second.distance(p.x.toDouble(), p.y.toDouble()) < 46 }?.first
-    private fun onOrb(p: Point) = hypot(p.x - width / 2.0, p.y - height / 2.0 - orbY) < orbR() * 1.5
-
-    /** Asked from the network thread; answered by a click on the page, never a system dialog. */
     fun ask(q: String): Boolean {
         val a = CompletableFuture<Boolean>()
-        SwingUtilities.invokeLater { question = q; answer = a }
+        SwingUtilities.invokeLater { question = q; answer = a; SwingUtilities.getWindowAncestor(this)?.toFront() }
         return runCatching { a.get(60, TimeUnit.SECONDS) }.getOrDefault(false)
             .also { SwingUtilities.invokeLater { question = null } }
     }
 
+    private fun busy() = page == Page.LINKING || page == Page.MOVING
     private fun add(more: List<File>) {
-        if (page == Page.LINKING || page == Page.MOVING) return
+        if (busy()) return
         files += more.filter { it.isFile && it !in files }
-        page = Page.HOME; mode = 1
+        page = Page.HOME
     }
+    fun choose() = pickFiles(this) { add(it) }
+    private fun target() = peers[selected] ?: peers.values.singleOrNull()
 
-    private fun choose() {
-        val c = FileDialog(SwingUtilities.getWindowAncestor(this) as? Frame, "send with ember", FileDialog.LOAD)
-        c.isMultipleMode = true
-        c.isVisible = true
-        add(c.files?.toList().orEmpty())
-    }
-
-    private fun sendTo(peer: LanPeer) {
+    private fun sendNow() {
+        if (busy()) return
         files.removeAll { !it.isFile }
-        if (files.isEmpty()) return say("Pick something to send first.")
+        if (files.isEmpty()) return choose()
+        val to = target() ?: return say("Pick a device on the left.")
         page = Page.LINKING; sending = true
-        send(peer.at, files.toList())
+        send(to.at, files.toList())
     }
 
     private fun back() { page = Page.HOME }
+    private fun stop() { cancel(); back() }
 
     override fun moving(sending: Boolean, index: Int, count: Int, name: String, done: Long, total: Long) =
         SwingUtilities.invokeLater {
@@ -184,103 +176,72 @@ class Stage : JPanel(), Lan.Watch {
             if (ok) page = Page.DONE else { back(); say(why) }
         }
 
-    /** Poses the page for --shot. */
     fun demo(what: String) {
-        if (what == "send") { mode = 1; files += File("desktop/Main.kt"); orbY = rest() }
-        if (what == "moving") { page = Page.MOVING; sending = true; name = "IMG_2041.jpg"; done = 42; total = 100 }
+        if (what == "send") files += File("desktop/Main.kt")
+        if (what == "catch") { catching = true; reach = 1.0; files += File("desktop/Main.kt") }
     }
 
-    private fun act(code: Int) {
-        if (page == Page.LINKING || page == Page.MOVING) return
-        when (code) {
-            KeyEvent.VK_UP -> { mode = if (mode == -1) 0 else 1; back() }
-            KeyEvent.VK_DOWN -> { if (mode == 1) { mode = 0; files.clear() } else mode = -1; back() }
-            KeyEvent.VK_ENTER -> if (mode == 1) choose()
-        }
-    }
+    private fun rowAt(p: Point) = peers.keys.sorted().getOrNull(floor((p.y - 64) / 64.0).toInt())
+        ?.takeIf { p.x < side }
 
     init {
         background = PAPER
         isFocusable = true
-        Timer(16) {
-            t += .016
-            if (press == null) orbY += (rest() - orbY) * .14
-            repaint()
-        }.start()
-        addKeyListener(object : KeyAdapter() {
-            override fun keyPressed(e: KeyEvent) = act(e.keyCode)
-        })
-        val mouse = object : MouseAdapter() {
-            var dragged = false
+        Timer(16) { t += .016; reach += ((if (catching) 1.0 else 0.0) - reach) * .2; repaint() }.start()
+        fun key(code: Int, mods: Int, run: () -> Unit) {
+            val id = "k$code$mods"
+            getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(code, mods), id)
+            actionMap.put(id, object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent) { if (question == null) run() }
+            })
+        }
+        key(KeyEvent.VK_O, InputEvent.CTRL_DOWN_MASK) { choose() }
+        key(KeyEvent.VK_ENTER, 0) { sendNow() }
+        key(KeyEvent.VK_ESCAPE, 0) { if (busy()) stop() else back() }
+        key(KeyEvent.VK_DELETE, 0) { if (!busy()) files.clear() }
+        val m = object : MouseAdapter() {
             override fun mouseMoved(e: MouseEvent) {
-                hover = peerAt(e.point)
-                val hand = hover != null || onOrb(e.point) || links.any { it.first.contains(e.point) }
+                mouse = e.point
+                val hand = rowAt(e.point) != null || links.any { it.first.contains(e.point) }
                 cursor = Cursor.getPredefinedCursor(if (hand) Cursor.HAND_CURSOR else Cursor.DEFAULT_CURSOR)
             }
-            override fun mousePressed(e: MouseEvent) {
-                requestFocusInWindow()
-                press = e.point; dragFrom = orbY; dragged = false
-            }
-            override fun mouseDragged(e: MouseEvent) {
-                val p = press ?: return
-                if (p.distance(e.point) > 6) dragged = true
-                if (page == Page.HOME && onOrb(p) || dragged && page == Page.HOME && abs(e.y - p.y) > abs(e.x - p.x))
-                    orbY = (dragFrom + e.y - p.y).coerceIn(-stop() * 1.8, stop() * 1.8)
-            }
             override fun mouseReleased(e: MouseEvent) {
-                val p = press ?: return
-                press = null
-                if (question != null || !dragged) return click(e.point)
-                if (page != Page.HOME) return
-                val row = row(p)
-                if (row != null && p.x - e.x > 90) { files.removeAt(row); return }
-                val moved = orbY - dragFrom
-                if (moved < -stop() * .45) act(KeyEvent.VK_UP) else if (moved > stop() * .45) act(KeyEvent.VK_DOWN)
+                requestFocusInWindow()
+                val link = links.lastOrNull { it.first.contains(e.point) }
+                if (link != null) link.second() else if (question == null) rowAt(e.point)?.let { selected = it }
             }
         }
-        addMouseListener(mouse); addMouseMotionListener(mouse)
+        addMouseListener(m); addMouseMotionListener(m)
         if (!GraphicsEnvironment.isHeadless()) dropTarget = DropTarget(this, object : DropTargetAdapter() {
-            override fun dragOver(e: DropTargetDragEvent) { hover = peerAt(e.location) }
+            override fun dragEnter(e: DropTargetDragEvent) {
+                catching = !busy() && e.isDataFlavorSupported(DataFlavor.javaFileListFlavor)
+            }
+            override fun dragOver(e: DropTargetDragEvent) { rowAt(e.location)?.let { selected = it } }
+            override fun dragExit(e: DropTargetEvent) { catching = false }
             override fun drop(e: DropTargetDropEvent) {
+                catching = false
                 e.acceptDrop(DnDConstants.ACTION_COPY)
-                val to = peers[peerAt(e.location)]
                 add((e.transferable.getTransferData(DataFlavor.javaFileListFlavor) as List<*>).filterIsInstance<File>())
                 e.dropComplete(true)
-                if (to != null) sendTo(to)
+                // Dropped straight on a device means send it there.
+                if (rowAt(e.location) != null) sendNow()
             }
         })
     }
 
-    private fun listTop() = height / 2.0 - stop() + orbR() * 1.9
-    private fun row(p: Point) = ((p.y - listTop() + 22) / 30).toInt()
-        .takeIf { mode == 1 && p.y > listTop() - 22 && it in 0 until min(files.size, 5) }
-
-    private fun click(p: Point) {
-        val link = links.firstOrNull { it.first.contains(p) }
-        if (link != null) return link.second()
-        if (question != null || page != Page.HOME) return
-        peers[peerAt(p)]?.let { return sendTo(it) }
-        if (onOrb(p)) when (mode) {
-            1 -> choose()
-            -1 -> say("Waiting for a device that has a file.")
-        }
-    }
-
-    /** [align]: 0 left of x, .5 centred, 1 ending at x. */
-    private fun text(g: Graphics2D, s: String, x: Double, y: Double, size: Int, c: Color, align: Double = .5,
-                     onClick: (() -> Unit)? = null) {
+    private fun text(g: Graphics2D, s: String, x: Double, y: Double, size: Int, c: Color, align: Double = .5) {
         g.font = serif.deriveFont(size.toFloat()); g.color = c
-        val w = g.fontMetrics.stringWidth(s)
-        val left = x - w * align
-        g.drawString(s, left.toFloat(), y.toFloat())
-        if (onClick != null) links += Rectangle2D.Double(left - 14, y - size - 10, w + 28.0, size + 22.0) to onClick
+        g.drawString(s, (x - g.fontMetrics.stringWidth(s) * align).toFloat(), y.toFloat())
     }
 
-    /** Drawn, because the serif has no such glyph. */
-    private fun cross(g: Graphics2D, x: Double, y: Double) {
-        g.stroke = BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND); g.color = INK.a(.6)
-        g.draw(Line2D.Double(x - 7, y - 7, x + 7, y + 7)); g.draw(Line2D.Double(x - 7, y + 7, x + 7, y - 7))
-        links += Rectangle2D.Double(x - 24, y - 24, 48.0, 48.0) to { cancel(); back() }
+    private fun button(g: Graphics2D, label: String, x: Double, y: Double, w: Double, primary: Boolean, run: () -> Unit) {
+        val r = Rectangle2D.Double(x - w / 2, y, w, 40.0)
+        val pill = RoundRectangle2D.Double(r.x, r.y, r.width, r.height, 12.0, 12.0)
+        val over = r.contains(mouse)
+        if (primary) { g.color = if (over) mix(ORB, Color.WHITE, .2) else ORB; g.fill(pill) }
+        else { g.color = INK.a(if (over) .14 else .07); g.fill(pill) }
+        text(g, label, x, y + 26, 15, if (primary) PAPER else INK)
+        links += r to run
     }
 
     private fun size(b: Long) = if (b >= 1 shl 20) "%.1f MB".format(b / 1048576.0) else "${(b + 1023) / 1024} KB"
@@ -291,85 +252,108 @@ class Stage : JPanel(), Lan.Watch {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         links.clear()
-        val cx = width / 2.0; val cy = height / 2.0
-        val dim = INK.a(.45)
-        glow(g, cx, cy + orbY, width * 1.15, ORB.a(.06))
+        val dim = INK.a(.5)
+        g.color = INK.a(.035); g.fill(Rectangle2D.Double(0.0, 0.0, side, height.toDouble()))
+        text(g, "devices", 20.0, 38.0, 20, INK, 0.0)
+        val to = target()
+        peers.keys.sorted().forEachIndexed { i, k ->
+            val p = peers.getValue(k); val y = 64.0 + i * 64
+            if (p === to) { g.color = INK.a(.09); g.fill(RoundRectangle2D.Double(8.0, y, side - 16, 58.0, 12.0, 12.0)) }
+            mascot(g, Color(p.colour), 42.0, y + 34, 16.0, t + i, if (p === to) 1 else 0)
+            text(g, p.name.take(18), 76.0, y + 27, 15, INK, 0.0)
+            text(g, if (p.kind == "pc") "computer" else "phone", 76.0, y + 46, 12, dim, 0.0)
+        }
+        if (peers.isEmpty()) listOf("looking…", "open Ember on your phone", "and drag the orb up or down")
+            .forEachIndexed { i, s -> text(g, s, 20.0, 80.0 + i * 20, 13, dim, 0.0) }
+        text(g, "no Wi-Fi? turn on your phone's", 20.0, height - 76.0, 12, dim, 0.0)
+        text(g, "hotspot and join it from here", 20.0, height - 58.0, 12, dim, 0.0)
+        text(g, "open Wi-Fi settings", 20.0, height - 30.0, 13, ORB, 0.0)
+        links += Rectangle2D.Double(16.0, height - 48.0, 170.0, 28.0) to {
+            runCatching { ProcessBuilder("explorer.exe", "ms-availablenetworks:").start() }; Unit
+        }
 
-        if (question != null) {
-            mascot(g, ORB, cx, cy - 90, orbR() * .8, t, 0)
-            text(g, question!!, cx, cy + 30, 20, INK)
-            text(g, "no", cx - 50, cy + 90, 17, dim) { answer?.complete(false); question = null }
-            text(g, "accept", cx + 50, cy + 90, 17, ORB) { answer?.complete(true); question = null }
-            g.dispose(); return
+        val cx = side + (width - side) / 2; val oy = height * .34
+        glow(g, cx, oy, (width - side) * .7, ORB.a(.07))
+        mascot(g, ORB, cx, oy, 54.0 + 8 * reach, t, if (catching || page == Page.DONE) 1 else 0, reach)
+        // Files ride on its head, as they do on the phone.
+        files.take(5).forEachIndexed { i, _ ->
+            val y = oy - 80 - i * 13 - reach * 14; val x = cx + sin(t * 2 + i) * 2.5 - 20
+            g.color = mix(INK, ORB, i * .08); g.fill(RoundRectangle2D.Double(x, y, 40.0, 11.0, 5.0, 5.0))
         }
-        when (page) {
-            Page.HOME -> home(g, cx, cy, dim)
-            Page.LINKING -> {
-                mascot(g, ORB, cx, cy, orbR() * .5, t, 0)
-                text(g, "linking", cx, height - 110.0, 17, dim)
-                cross(g, cx, height - 62.0)
+        val low = height - 70.0
+        when {
+            question != null -> {
+                text(g, question!!, cx, oy + 120, 20, INK)
+                button(g, "decline", cx - 70, low, 120.0, false) { answer?.complete(false); question = null }
+                button(g, "accept", cx + 70, low, 120.0, true) { answer?.complete(true); question = null }
             }
-            Page.MOVING -> {
-                // The orb becomes a bead on a line: the line is the batch.
-                val f = (done.toDouble() / total).coerceIn(0.0, 1.0)
-                val x0 = 40.0; val to = x0 + (width - 80) * f
-                g.stroke = BasicStroke(1f); g.color = INK.a(.12); g.draw(Line2D.Double(x0, cy, width - x0, cy))
-                g.stroke = BasicStroke(2f); g.color = ORB; g.draw(Line2D.Double(x0, cy, to, cy))
-                glow(g, to, cy, 26.0, ORB.a(.5))
-                g.color = ORB; g.fill(Ellipse2D.Double(to - 6, cy - 6, 12.0, 12.0))
-                text(g, "${(f * 100).toInt()}%", cx, cy - 70, 56, INK)
-                text(g, (if (sending) "sending " else "receiving ") + name.take(34), cx, cy + 56, 15, dim)
-                val left = if (speed > 0) "  ·  ${((total - done) / speed).toInt() + 1}s left" else ""
-                text(g, size(speed.toLong()) + "/s" + left, cx, cy + 82, 14, dim)
-                cross(g, cx, height - 62.0)
+            busy() -> {
+                val f = if (page == Page.MOVING) (done.toDouble() / total).coerceIn(0.0, 1.0) else 0.0
+                val w = width - side - 120
+                text(g, if (page == Page.LINKING) "linking" else (if (sending) "sending " else "receiving ") + name.take(36),
+                    cx, oy + 110, 17, INK)
+                g.color = INK.a(.12); g.fill(RoundRectangle2D.Double(cx - w / 2, oy + 134, w, 6.0, 6.0, 6.0))
+                g.color = ORB; g.fill(RoundRectangle2D.Double(cx - w / 2, oy + 134, w * f, 6.0, 6.0, 6.0))
+                if (page == Page.MOVING) text(g, "${(f * 100).toInt()}%  ·  ${size(speed.toLong())}/s", cx, oy + 168, 14, dim)
+                button(g, "cancel", cx, low, 120.0, false) { stop() }
             }
-            Page.DONE -> {
-                mascot(g, ORB, cx, cy - 90, orbR() * .8, t, 1)
-                text(g, if (sending) "sent" else "received", cx, cy + 30, 34, INK)
-                text(g, name.take(40), cx, cy + 62, 15, dim)
-                val avg = if (seconds > 0) "  ·  ${size((total / seconds).toLong())}/s" else ""
-                text(g, size(total) + avg, cx, cy + 86, 14, dim)
-                if (!sending) text(g, "open folder", cx, cy + 134, 17, ORB) {
-                    runCatching { Desktop.getDesktop().open(File(System.getProperty("user.home"), "Downloads/Ember")) }
+            page == Page.DONE -> {
+                text(g, if (sending) "sent" else "received", cx, oy + 120, 30, INK)
+                text(g, name.take(40) + "  ·  " + size(total), cx, oy + 148, 14, dim)
+                button(g, "open folder", cx - 80, low, 140.0, false) { openFolder() }
+                button(g, "done", cx + 80, low, 140.0, true) { back() }
+            }
+            else -> {
+                if (files.isEmpty()) {
+                    text(g, if (catching) "let go, I've got it" else "drop files anywhere", cx, oy + 115, 22, INK)
+                    text(g, "or press Ctrl+O", cx, oy + 140, 13, dim)
+                    button(g, "add files", cx, low, 150.0, true) { choose() }
+                } else {
+                    val fit = ((low - oy - 130) / 26).toInt().coerceIn(1, 8)
+                    files.take(fit).forEachIndexed { i, f ->
+                        val y = oy + 108 + i * 26
+                        text(g, f.name.take(36), cx - 190, y, 14, INK, 0.0)
+                        text(g, size(f.length()), cx + 160, y, 13, dim, 1.0)
+                        text(g, "×", cx + 182, y, 17, dim)
+                        links += Rectangle2D.Double(cx + 170, y - 16, 26.0, 22.0) to { files.remove(f); Unit }
+                    }
+                    if (files.size > fit) text(g, "and ${files.size - fit} more", cx, oy + 108 + fit * 26, 12, dim)
+                    button(g, "add more", cx - 110, low, 120.0, false) { choose() }
+                    button(g, if (to == null) "choose a device" else "send to " + to.name.take(14), cx + 70, low, 220.0, true) { sendNow() }
                 }
-                text(g, if (sending) "send to another" else "done", cx, cy + 172, 17, INK.a(.6)) { back() }
             }
         }
+        note?.takeIf { t < noteUntil }?.let { text(g, it, cx, height - 12.0, 13, dim) }
         g.dispose()
     }
+}
 
-    private fun home(g: Graphics2D, cx: Double, cy: Double, dim: Color) {
-        val happy = hover != null || mode == 1 && files.isNotEmpty() && t % 5 < 1
-        mascot(g, ORB, cx, cy + orbY, orbR() * (if (mode == 0) 1.0 else .9), t, if (happy) 1 else 0)
-        if (mode != 0) text(g, if (mode == 1) "send" else "receive",
-            if (mode == 1) 28.0 else width - 28.0, if (mode == 1) 40.0 else 184.0, 17, dim,
-            if (mode == 1) 0.0 else 1.0)
-        if (mode == 1) {
-            spots().forEachIndexed { i, (key, p) ->
-                val peer = peers[key] ?: return@forEachIndexed
-                val u = if (key == hover) 24.0 else 20.0
-                mascot(g, Color.getHSBColor((peer.name.hashCode() and 255) / 255f, .60f, .96f),
-                    p.x, p.y, u, t + i + 1, if (key == hover) 1 else 0)
-                if (peer.kind == "pc") laptop(g, p.x, p.y, u)
-                text(g, peer.name.take(14), p.x, p.y + 48, 12, dim)
-            }
-            files.take(5).forEachIndexed { i, f ->
-                val y = listTop() + i * 30
-                text(g, f.name.take(30), cx - 150, y, 15, INK.a(.85), 0.0)
-                text(g, size(f.length()), cx + 130, y, 13, dim, 1.0)
-                text(g, "×", cx + 150, y, 16, dim) { files.remove(f) }
-            }
-            if (files.size > 5) text(g, "+${files.size - 5}", cx, listTop() + 150, 13, ORB)
+private fun openFolder() {
+    runCatching { Desktop.getDesktop().open(File(System.getProperty("user.home"), "Downloads/Ember").apply { mkdirs() }) }
+}
+
+/** Windows' everyday Explorer picker. AWT's dialog is the old one, so ask .NET; fall back to AWT elsewhere. */
+private fun pickFiles(owner: Component, got: (List<File>) -> Unit) {
+    fun awt() {
+        val c = FileDialog(SwingUtilities.getWindowAncestor(owner) as? Frame, "send with Ember", FileDialog.LOAD)
+        c.isMultipleMode = true; c.isVisible = true
+        got(c.files.toList())
+    }
+    if (!System.getProperty("os.name").startsWith("Windows")) return awt()
+    kotlin.concurrent.thread {
+        val script = "Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding=[Text.Encoding]::UTF8; " +
+            "\$d = New-Object System.Windows.Forms.OpenFileDialog; \$d.Multiselect = \$true; \$d.Title = 'Send with Ember'; " +
+            "\$o = New-Object System.Windows.Forms.Form -Property @{TopMost=\$true}; " +
+            "if (\$d.ShowDialog(\$o) -eq 'OK') { \$d.FileNames }"
+        val out = runCatching {
+            val p = ProcessBuilder("powershell", "-NoProfile", "-STA", "-Command", script).start()
+            val lines = p.inputStream.bufferedReader(Charsets.UTF_8).readLines()
+            check(p.waitFor() == 0)
+            lines
         }
-        val hint = note?.takeIf { t < noteUntil } ?: when (mode) {
-            1 -> if (files.isEmpty()) "tap the glow to choose files"
-                 else if (peers.isEmpty()) "looking. open Ember on the other device" else "tap a glow to send"
-            -1 -> "waiting. the sender taps your glow"
-            else -> "drag me up to send, down to receive"
+        SwingUtilities.invokeLater {
+            out.onSuccess { l -> got(l.filter { it.isNotBlank() }.map { File(it) }) }.onFailure { awt() }
         }
-        text(g, hint, 28.0, height - 40.0, 15, dim, 0.0)
-        text(g, if (peers.isEmpty()) "alone" else "${peers.size} nearby", width - 28.0, height - 18.0, 12,
-            INK.a(.22), 1.0)
     }
 }
 
@@ -391,25 +375,36 @@ fun main(args: Array<String>) {
         }
     }
     say("start ${args.joinToString(" ").ifEmpty { "no args" }}")
+    if (args.firstOrNull() == "--icon") {
+        val img = java.awt.image.BufferedImage(256, 256, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val g = img.createGraphics()
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        mascot(g, Color(0xFF8A4C), 128.0, 144.0, 100.0, 1.0, 1)
+        javax.imageio.ImageIO.write(img, "png", File(args[1]))
+        return
+    }
     SwingUtilities.invokeLater {
         val stage = Stage()
         if (args.firstOrNull() == "--shot") {
-            stage.setSize(440, 720)
+            stage.setSize(900, 600)
             stage.peers = mapOf("Pixel (demo)" to LanPeer("Pixel", InetSocketAddress(1), "phone"))
             args.drop(2).forEach { stage.demo(it) }
-            val img = java.awt.image.BufferedImage(440, 720, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            val img = java.awt.image.BufferedImage(900, 600, java.awt.image.BufferedImage.TYPE_INT_RGB)
             stage.paint(img.createGraphics())
             javax.imageio.ImageIO.write(img, "png", File(args[1]))
             kotlin.system.exitProcess(0)
         }
         val frame = JFrame("Ember")
-        frame.add(stage); frame.setSize(440, 720); frame.setLocationRelativeTo(null)
+        frame.add(stage)
+        frame.minimumSize = Dimension(720, 520)
+        Stage::class.java.getResourceAsStream("/ember.png")?.let { frame.iconImage = javax.imageio.ImageIO.read(it) }; frame.setSize(900, 600); frame.setLocationRelativeTo(null)
         frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
         frame.isVisible = true // window first: nothing the network does may keep it off the screen
         val lan = runCatching {
             Lan(
                 name = System.getenv("COMPUTERNAME") ?: "PC",
                 kind = "pc",
+                colour = ORB.rgb and 0xFFFFFF,
                 home = File(System.getProperty("user.home"), "Ember"),
                 dir = File(System.getProperty("user.home"), "Downloads/Ember"),
                 peers = { p -> SwingUtilities.invokeLater { stage.peers = p } },
