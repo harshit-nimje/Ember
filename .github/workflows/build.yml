@@ -95,17 +95,21 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # build.rs compiles icon.rc into a resource object with windres, which the runner does not ship.
-      # choco only updates the machine PATH, so the folder is handed to the next step through GITHUB_PATH.
-      - name: Install windres
+      # build.rs embeds icon.rc. The Windows SDK's rc.exe is already on the runner; mingw's windres is the
+      # fallback. Either way the folder goes on PATH through GITHUB_PATH, which later steps do see.
+      - name: Put the resource compiler on PATH
         run: |
-          d=$(ls -d /c/ProgramData/mingw64/*/bin 2>/dev/null | head -1 || true)
-          if [ -z "$d" ]; then
+          rc=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/rc.exe 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$rc" ]; then
+            cygpath -w "$(dirname "$rc")" >> "$GITHUB_PATH"
+            echo "rc.exe: $rc"
+          else
             choco install mingw --no-progress -y
             d=$(ls -d /c/ProgramData/mingw64/*/bin | head -1)
+            test -x "$d/x86_64-w64-mingw32-windres.exe"
+            cygpath -w "$d" >> "$GITHUB_PATH"
+            echo "windres: $d"
           fi
-          test -x "$d/x86_64-w64-mingw32-windres.exe"
-          cygpath -w "$d" >> "$GITHUB_PATH"
 
       - name: Build the exe
         working-directory: desktop-rs
