@@ -17,10 +17,12 @@ import java.io.OutputStream
 /** Which road to try. Kept pure so the choice is testable. */
 object Road {
     /** Below this the time to set up a group costs more than it saves. */
-    const val WORTH_BYTES = 300_000L
+    const val WORTH_BYTES = 20_000_000L
 
-    /** Only the first try asks Nearby to take over the radios; a retry asks for nothing special. */
-    fun disruptive(attempt: Int): Boolean = attempt <= 1
+    /** A/B switch. False keeps the first attempt on the ordinary Nearby connection path. */
+    const val DISRUPTIVE_FIRST = false
+
+    fun disruptive(attempt: Int): Boolean = DISRUPTIVE_FIRST && attempt <= 1
 
     fun direct(wide: Boolean, sdk: Int, bytes: Long, failedBefore: Boolean): Boolean =
         !wide && sdk >= 29 && bytes >= WORTH_BYTES && !failedBefore
