@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -330,16 +331,30 @@ fun Root(vm: TapViewModel) {
         if (!ok) vm.say(if (u != null) "Nothing here opens that." else "Couldn't open Downloads.")
     }
 
+    val figment = remember { Figment() }
+    val figmentActive = phase is Phase.Neutral && side == 0f
+    LaunchedEffect(figmentActive, figment) {
+        if (figmentActive) {
+            while (true) withFrameMillis { now ->
+                if (now - figment.tick >= 62) figment.tick = now
+            }
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .onSizeChanged { pageW = it.width.coerceAtLeast(1) }
+            .pointerInput(figmentActive, figment) {
+                if (figmentActive) detectTapGestures(onLongPress = { figment.next() })
+            }
             .drawBehind {
                 val tint = lerp(Color(vm.colour), p.ember, heat)
                 val glow = if (sad != null) lerp(tint, Color(0xFF7C7C86), .65f) else tint
                 // The orb is pushed aside by the page coming in from the left: it travels right by the same
                 // fraction of the width the sheet has travelled, and fades as the sheet covers it.
-                val at = Offset(size.width * .5f + side * size.width * .42f, size.height * .5f + drawnY)
+                val home = Offset(size.width * .5f + side * size.width * .42f, size.height * .5f + drawnY)
+                val at = if (phase is Phase.Neutral) home + figment.wander(size.width * .19f) else home
 
                 drawRect(lerp(p.paper, p.warm, heat * .85f))
                 drawRect(
@@ -349,6 +364,10 @@ fun Root(vm: TapViewModel) {
                         radius = size.width * 1.15f,
                     )
                 )
+
+                if (phase is Phase.Neutral) {
+                    figment.draw(this, home, size.width * .19f, p.paper, p.ink, glow)
+                }
 
                 val b = breath.value
                 val moving = phase as? Phase.Moving
