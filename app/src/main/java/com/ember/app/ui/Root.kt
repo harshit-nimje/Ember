@@ -1,5 +1,7 @@
 package com.ember.app.ui
 
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -331,30 +333,28 @@ fun Root(vm: TapViewModel) {
         if (!ok) vm.say(if (u != null) "Nothing here opens that." else "Couldn't open Downloads.")
     }
 
-    val figment = remember { Figment() }
-    val figmentActive = phase is Phase.Neutral && side == 0f
-    LaunchedEffect(figmentActive, figment) {
-        if (figmentActive) {
-            while (true) withFrameMillis { now ->
-                if (now - figment.tick >= 62) figment.tick = now
-            }
-        }
+    val figment = remember {
+        val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+        Figment(if (am.isLowRamDevice || am.memoryClass <= 192) 48 else 72)
     }
+    val scenery = Settings.scenery && phase is Phase.Neutral && side == 0f
+    LaunchedEffect(scenery, figment) {
+        // Every frame, and only while it can be seen.
+        if (scenery) while (true) withFrameMillis { figment.tick = it }
+    }
+    LaunchedEffect(sad != null, phase is Phase.Done) { figment.feel(sad != null, phase is Phase.Done) }
 
     Box(
         Modifier
             .fillMaxSize()
             .onSizeChanged { pageW = it.width.coerceAtLeast(1) }
-            .pointerInput(figmentActive, figment) {
-                if (figmentActive) detectTapGestures(onLongPress = { figment.next() })
-            }
             .drawBehind {
                 val tint = lerp(Color(vm.colour), p.ember, heat)
                 val glow = if (sad != null) lerp(tint, Color(0xFF7C7C86), .65f) else tint
                 // The orb is pushed aside by the page coming in from the left: it travels right by the same
                 // fraction of the width the sheet has travelled, and fades as the sheet covers it.
                 val home = Offset(size.width * .5f + side * size.width * .42f, size.height * .5f + drawnY)
-                val at = if (phase is Phase.Neutral) home + figment.wander(size.width * .19f) else home
+                val at = home
 
                 drawRect(lerp(p.paper, p.warm, heat * .85f))
                 drawRect(
@@ -365,8 +365,9 @@ fun Root(vm: TapViewModel) {
                     )
                 )
 
-                if (phase is Phase.Neutral) {
-                    figment.draw(this, home, size.width * .19f, p.paper, p.ink, glow)
+                if (scenery && figment.tick > 0L) {
+                    val dots = lerp(p.ink, glow, .5f).toArgb()
+                    figment.draw(drawContext.canvas.nativeCanvas, size.width, size.height, home, size.width * .19f, dots)
                 }
 
                 val b = breath.value

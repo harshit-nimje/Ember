@@ -29,6 +29,15 @@ object Settings {
     var theme by mutableIntStateOf(0)
         private set
 
+    /** Ember's projected scenery on the idle screen. */
+    var scenery by mutableStateOf(true)
+        private set
+
+    fun updateScenery(on: Boolean) {
+        scenery = on
+        prefs?.edit()?.putBoolean("scenery", on)?.apply()
+    }
+
     /** Data saver, asked for by hand. */
     var saving by mutableStateOf(false)
         private set
@@ -72,6 +81,7 @@ object Settings {
         toured = p.getBoolean("toured", false)
         theme = p.getInt("theme", 0).coerceIn(0, 2)
         saving = p.getBoolean("saving", false)
+        scenery = p.getBoolean("scenery", true)
         follow = p.getBoolean("follow", true)
         name = p.getString("name", "").orEmpty().take(MAX_NAME)
         armMode = Arm.mode(application)
