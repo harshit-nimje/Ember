@@ -24,6 +24,8 @@ class Figment(private val cols: Int) {
     private var px = IntArray(0)
     private var bins = emptyArray<FloatArray>()
     private val used = IntArray(LEVELS)
+    private var shown = FloatArray(0)
+    private var last = 0L
     private var delivered = false
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
@@ -60,16 +62,57 @@ class Figment(private val cols: Int) {
     private fun line(x: Float, y: Float, x2: Float, y2: Float, v: Int, w: Float = 1f) {
         g(v); pen.strokeWidth = w; art.drawLine(x, y, x2, y2, pen)
     }
+    /** A dim rolling body with a lit crest, so hills read as shapes and not a wall of dots. */
     private fun hill(base: Float, amp: Float, phase: Float, v: Int, w: Float, h: Float) {
-        path.rewind(); path.moveTo(0f, h)
-        var x = 0f
-        while (x <= w + 4) { path.lineTo(x, base + sin(x * .07f + phase) * amp + sin(x * .17f + phase * 2) * amp * .35f); x += 4 }
-        path.lineTo(w + 4, h); path.close(); g(v); art.drawPath(path, pen)
+        path.rewind()
+        var x = -4f
+        while (x <= w + 4) {
+            val y = base + sin(x * .06f + phase) * amp
+            if (x < 0) path.moveTo(x, y) else path.lineTo(x, y)
+            x += 2
+        }
+        g((v * 1.7f).toInt().coerceAtMost(200)); pen.style = Paint.Style.STROKE; pen.strokeWidth = 1.4f
+        val crest = Path(path)
+        path.lineTo(w + 4, h); path.lineTo(-4f, h); path.close()
+        pen.style = Paint.Style.FILL; g(v / 3); art.drawPath(path, pen)
+        g((v * 1.7f).toInt().coerceAtMost(200)); pen.style = Paint.Style.STROKE; art.drawPath(crest, pen)
+    }
+    /** Sleepy happy face, carved out of whatever is under it. */
+    private fun face(x: Float, y: Float, s: Float) {
+        box(x - 2.8f * s, y, x - 1.2f * s, y + s, 0, s); box(x + 1.2f * s, y, x + 2.8f * s, y + s, 0, s)
+        box(x - .8f * s, y + 1.8f * s, x + .8f * s, y + 2.8f * s, 0, s)
     }
     private fun cloud(x: Float, y: Float, s: Float, v: Int, grow: Float) {
-        for (i in 0 until 7) disc(x + (i - 3) * s * .7f, y - sin(i * .52f) * s * .7f + seed[i] * s * .3f, s * (.5f + seed[i + 9] * .6f) * grow, v)
+        val r = s * grow
+        disc(x - r * 1.3f, y, r, v); disc(x, y - r * .7f, r * 1.5f, v); disc(x + r * 1.5f, y - r * .1f, r * 1.1f, v)
+        box(x - r * 2.3f, y, x + r * 2.6f, y + r, v, r)
+        if (r > 4f) face(x, y - r * .7f, r * .28f)
     }
-
+    private fun tree(x: Float, base: Float, s: Float, v: Int, t: Float) {
+        val sway = sin(t * .4f + x) * s * .25f
+        line(x, base, x + sway * .5f, base - 4 * s, v / 2, s)
+        disc(x + sway, base - 6 * s, 3.2f * s, v); disc(x - 2 * s + sway, base - 4.6f * s, 2 * s, v); disc(x + 2 * s + sway, base - 4.6f * s, 2 * s, v)
+    }
+    private fun house(x: Float, base: Float, s: Float, t: Float) {
+        box(x - 4 * s, base - 5 * s, x + 4 * s, base, 110, s)
+        path.rewind(); path.moveTo(x - 5.5f * s, base - 5 * s); path.lineTo(x, base - 10 * s); path.lineTo(x + 5.5f * s, base - 5 * s); path.close()
+        g(170); art.drawPath(path, pen)
+        box(x - 2.8f * s, base - 3.8f * s, x - .8f * s, base - 1.8f * s, 255); box(x + s, base - 3 * s, x + 2.8f * s, base, 30)
+        for (i in 0 until 3) { val a = (t * .12f + i / 3f) % 1f; disc(x + 3 * s + sin(a * 5) * s, base - (9 + a * 9) * s, (.5f + a) * s, ((1 - a) * 90).toInt()) }
+    }
+    /** A round little animal: a cat with ears, or a sheep with a woolly back. It breathes. */
+    private fun critter(x: Float, base: Float, s: Float, t: Float, wool: Boolean) {
+        val puff = sin(t * 1.3f) * .2f * s
+        box(x - 4 * s, base - 4 * s - puff, x + 4 * s, base, 150, 2.5f * s)
+        if (wool) for (i in -2..2) disc(x + i * 1.8f * s, base - 3.8f * s - puff, 1.5f * s, 175)
+        disc(x + 3.2f * s, base - 4 * s, 2.8f * s, 225)
+        for (e in floatArrayOf(1.4f, 5f)) {
+            if (wool) disc(x + e * s, base - 5.4f * s, s, 120)
+            else { path.rewind(); path.moveTo(x + (e - 1) * s, base - 5.5f * s); path.lineTo(x + e * s, base - 8.4f * s); path.lineTo(x + (e + 1) * s, base - 5.5f * s); path.close(); g(225); art.drawPath(path, pen) }
+        }
+        face(x + 3.2f * s, base - 4.4f * s, .65f * s)
+        if (!wool) line(x - 3.5f * s, base - 2 * s, x - 6 * s, base - (4 + sin(t * .9f)) * s, 150, 1.4f * s)
+    }
     private fun now(): Float {
         val c = java.util.Calendar.getInstance()
         return c.get(java.util.Calendar.HOUR_OF_DAY) + c.get(java.util.Calendar.MINUTE) / 60f
@@ -81,8 +124,8 @@ class Figment(private val cols: Int) {
         val p = ((hour + 6f) % 12f) / 12f
         val x = x0 + (x1 - x0) * p
         val y = base - sin(p * PI.toFloat()) * lift
-        disc(x, y, rad, 255)
-        if (!day) disc(x + rad * .5f, y - rad * .3f, rad * .85f, 0)
+        disc(x, y, rad * 1.2f, 255)
+        if (day) face(x, y - rad * .2f, rad * .24f) else disc(x + rad * .7f, y - rad * .5f, rad, 0)
     }
     private fun clock(x: Float, y: Float, u: Float) {
         disc(x, y, 6 * u, 150); disc(x, y, 5 * u, 20)
@@ -121,6 +164,7 @@ class Figment(private val cols: Int) {
                 for (i in -1..1) box(mid + (i * 14 - 6.5f) * u, f - 15 * u, mid + (i * 14 + 6.5f) * u, f - 6 * u, 120, 3 * u)
                 box(mid - 22 * u, f - 6 * u, mid + 22 * u, f + u, 170, 2 * u)
                 for (s in intArrayOf(-1, 1)) box(mid + s * 23 * u - 3 * u, f - 11 * u, mid + s * 23 * u + 3 * u, f + 2 * u, 215, 3 * u)
+                critter(mid + 10 * u, f - 6 * u, 1.1f * u, t, false)
                 line(55 * u, f - 34 * u, 55 * u, f, 150, u)
                 disc(55 * u, f - 34 * u, 11 * u, 40); box(51 * u, f - 39 * u, 59 * u, f - 32 * u, 255, 2 * u)
                 box(2 * u, f - 6 * u, 8 * u, f + 3 * u, 180)
@@ -133,11 +177,13 @@ class Figment(private val cols: Int) {
                 box(12 * u, f - 13 * u, 24 * u, f - 7 * u, 230, 3 * u)
                 box(24 * u, f - 11 * u, 57 * u, f - 3 * u, 160, 4 * u)
                 for (i in 0 until 7) line((27 + i * 4.5f) * u, f - 11 * u, (25 + i * 4.5f) * u, f - 3 * u, 100)
+                critter(42 * u, f - 10 * u, u, t, false)
                 box(10 * u, f, 13 * u, f + 4 * u, 90); box(53 * u, f, 56 * u, f + 4 * u, 90)
             }
             Scene.RAIN -> {
                 for (i in 0..2) cloud(((i * 30 + t * (1 + i)) % 94 - 15) * u, f - (48 - i % 2 * 5) * u, 7 * u, 55 + i * 20, 1f)
                 hill(f - 6 * u, 3 * u, 1f, 30, w, h); box(0f, f + u, w, h, 22, 0f)
+                house(12 * u, f, u, t); critter(50 * u, f + 2 * u, u, t, false)
                 for (i in 0 until 130) {
                     val z = .4f + seed[i] * .6f
                     val y = (seed[i + 200] * h + t * 75 * u * z) % h
@@ -156,7 +202,8 @@ class Figment(private val cols: Int) {
                 sky(6 * u, w - 6 * u, f - 20 * u, 32 * u, 5 * u)
                 val grow = .35f + .65f * (.5f - .5f * cos(t * .05f))
                 for (i in 0 until 5) cloud(((seed[i + 30] * w + t * (.8f + i * .35f) * u) % (w + 30 * u)) - 15 * u, f - (52 - i * 9) * u, (3 + i) * u, 60 + i * 35, grow)
-                hill(f + 2 * u, 3 * u, 2f, 60, w, h); hill(f + 9 * u, 4 * u, 4f, 95, w, h)
+                hill(f + 2 * u, 3 * u, 2f, 70, w, h); house(13 * u, f + 3 * u, u, t); hill(f + 13 * u, 3 * u, 4f, 100, w, h)
+                tree(50 * u, f + 13 * u, 1.2f * u, 140, t); tree(58 * u, f + 14 * u, .8f * u, 110, t)
             }
             Scene.MEADOW -> {
                 sky(6 * u, w - 6 * u, f - 22 * u, 28 * u, 5 * u)
@@ -167,12 +214,13 @@ class Figment(private val cols: Int) {
                 }
                 for (i in 0 until 3) cloud(((i * 27 + t) % 90 - 12) * u, f - (44 + i * 4) * u, 3.5f * u, 75, 1f)
                 hill(f - 14 * u, 5 * u, .5f, 35, w, h); hill(f - 5 * u, 4 * u, 3f, 60, w, h); hill(f + 3 * u, 2 * u, 5f, 45, w, h)
-                for (i in 0 until 170) {
+                tree(9 * u, f + u, 1.3f * u, 130, t); critter(48 * u, f + 9 * u, 1.2f * u, t, true)
+                for (i in 0 until 70) {
                     val d = seed[i]; val x = seed[i + 170] * w; val y = f + 2 * u + d * 24 * u
                     val tip = x + (sin(t * 1.1f - x * .08f) + .4f) * (1 + d * 2) * u
                     val top = y - (2 + d * 5) * u
                     line(x, y, tip, top, (80 + d * 140).toInt(), .7f)
-                    if (i % 11 == 0) disc(tip, top, (.5f + d) * u, 255)
+                    if (i % 5 == 0) { for (p in 0..4) disc(tip + cos(p * 1.26f) * (.8f + d) * u, top + sin(p * 1.26f) * (.8f + d) * u, (.4f + d * .6f) * u, 210); disc(tip, top, .5f * u, 255) }
                 }
                 for (i in 0 until 3) {
                     val x = mid + sin(t * .23f + i * 2) * 26 * u; val y = f - (14 + i * 4) * u + sin(t * .9f + i) * 3 * u
@@ -183,6 +231,7 @@ class Figment(private val cols: Int) {
                 val sky = f - 16 * u
                 sky(6 * u, w - 6 * u, sky - 2 * u, 26 * u, 5 * u)
                 hill(sky, 2 * u, 2.4f, 70, w, h); box(0f, sky + 2 * u, w, h, 18, 0f)
+                house(52 * u, sky + 3 * u, .8f * u, t); tree(10 * u, sky + 3 * u, u, 120, t)
                 // furrows run to one vanishing point, seedlings grow toward the viewer
                 for (row in 0 until 11) {
                     val d = (row / 11f).pow(1.7f)
@@ -210,6 +259,7 @@ class Figment(private val cols: Int) {
                 // the drift builds for as long as it keeps snowing
                 hill(f + 4 * u - min(t * .04f, 4f) * u, 1.5f * u, 1f, 90, w, h)
                 val gust = sin(t * .17f) * 8 * u + sin(t * .53f) * 3 * u
+                disc(mid + 20 * u, f + u, 5 * u, 190); disc(mid + 20 * u, f - 6 * u, 3.6f * u, 230); face(mid + 20 * u, f - 7 * u, .8f * u)
                 for (i in 0 until 220) {
                     val z = .3f + seed[i] * .7f
                     val y = (seed[i + 250] * h + t * 9 * u * z) % h
@@ -221,7 +271,7 @@ class Figment(private val cols: Int) {
         }
     }
 
-    /** [presence] 0..1: dots arrive and leave one by one, flaring as they go. */
+    /** [presence] 0..1: a slow, uneven swell in and out. Scene changes morph instead of blinking. */
     fun draw(out: Canvas, width: Float, height: Float, anchor: Offset, r: Float, color: Int, hot: Int, presence: Float) {
         choose()
         val cell = width / cols
@@ -230,14 +280,17 @@ class Figment(private val cols: Int) {
             bmp = Bitmap.createBitmap(cols, rows, Bitmap.Config.ARGB_8888).also { art = Canvas(it) }
             px = IntArray(cols * rows)
             bins = Array(LEVELS) { FloatArray(cols * rows * 2) }
+            shown = FloatArray(cols * rows)
         }
         val map = bmp ?: return
         map.eraseColor(Color.BLACK)
         paint(cols.toFloat(), rows.toFloat(), (anchor.y + r * .95f) / cell, (tick - born) / 1000f)
         map.getPixels(px, 0, cols, 0, 0, cols, rows)
 
-        val left = 480_000L - System.currentTimeMillis() % 480_000L
-        val fade = min((tick - born) / 3000f, left / 3000f).coerceIn(0f, 1f)
+        val dt = ((tick - last) / 1000f).coerceIn(0f, .05f)
+        last = tick
+        // slow while a new scene settles in, then quick enough that rain and snow don't smear
+        val settled = ((tick - born) / 9000f).coerceIn(0f, 1f).let { it * it * it }
         val clear = r * 1.5f
         fun at(x: Int, y: Int) = px[y.coerceIn(0, rows - 1) * cols + x.coerceIn(0, cols - 1)] and 255
         used.fill(0)
@@ -247,14 +300,17 @@ class Figment(private val cols: Int) {
             for (x in 0 until cols) {
                 val i = y * cols + x
                 val gate = seed[(i * 31) % seed.size] * .85f
-                if (presence <= gate) continue
+                val here = ((presence * 1.85f - gate) / .9f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
                 val cx = (x + .5f) * cell
                 val near = (hypot(cx - anchor.x, cy - anchor.y) / clear).coerceIn(.3f, 1f)
                 // outlines get a lift, mid tones get pushed down: crisper shapes, deeper space
                 val rim = (abs(at(x + 1, y) - at(x - 1, y)) + abs(at(x, y + 1) - at(x, y - 1))) / 510f
                 val raw = at(x, y) / 255f
-                var v = ((raw * sqrt(raw) * .85f + raw * .15f + rim * raw * .5f) * fade * near).coerceIn(0f, 1f) * edge
-                if (presence < gate + .15f) v = max(v, .7f * edge)
+                val target = ((raw * sqrt(raw) * .85f + raw * .15f + rim * raw * .35f) * near).coerceIn(0f, 1f) * edge
+                val ease = dt * (.4f + seed[(i * 17) % seed.size])
+                shown[i] += (target - shown[i]) * (ease + (1f - ease) * settled)
+                val v = shown[i] * here
+                if (here < .05f) continue
                 val l = (v * (LEVELS - 1) + .5f).toInt()
                 bins[l][used[l]++] = cx
                 bins[l][used[l]++] = cy
@@ -265,9 +321,9 @@ class Figment(private val cols: Int) {
             // far is cool and faint, near is warm and large
             val tint = androidx.core.graphics.ColorUtils.blendARGB(color, hot, v)
             dot.color = tint
-            if (v > .55f) {
+            if (v > .7f) {
                 // soft halo under the brightest dots
-                dot.alpha = (38 * v).toInt()
+                dot.alpha = (20 * v).toInt()
                 dot.strokeWidth = cell * (.6f + 1.2f * v)
                 out.drawPoints(bins[l], 0, used[l], dot)
                 dot.color = tint
