@@ -85,6 +85,14 @@ impl Canvas {
         let (rx, ry) = (u * (1.0 + squash * 0.5), u * (1.0 - squash * 0.5));
         let y = y - if happy { (t * 7.0).sin().abs() * u * 0.16 } else { 0.0 };
         self.glow(x, y, u * 2.3, c, 0.30);
+        // Queued files balance on its head; each card has a tiny drop shadow and a paper mark.
+        if happy { for i in 0..3 {
+            let yy = y - u * (1.02 + i as f32 * 0.27);
+            self.pill(x - u * 0.64 + i as f32 * 2.0, yy - u * 0.15, u * 1.28, u * 0.30, u * 0.07, rgb(0x000000, 0.22));
+            self.pill(x - u * 0.64 + i as f32 * 2.0, yy - u * 0.19, u * 1.28, u * 0.30, u * 0.07, rgb(0xFFD3BF, 0.96));
+            self.pill(x - u * 0.48, yy - u * 0.10, u * 0.14, u * 0.07, u * 0.03, rgb(c, 0.8));
+            self.pill(x - u * 0.25, yy - u * 0.10, u * 0.66, u * 0.035, u * 0.02, rgb(0x8A4A3A, 0.36));
+        }}
         for s in [-1.0, 1.0] {
             self.pill(x + s * rx * 0.42 - u * 0.2, y + ry * 0.45, u * 0.4, u * 0.42, u * 0.2, rgb(c, 1.0));
             self.pill(x + s * rx * 0.98 - u * 0.2, y + ry * 0.05, u * 0.4, u * 0.55, u * 0.2, rgb(c, 1.0));
@@ -106,6 +114,13 @@ impl Canvas {
         if let Some(g) = RadialGradient::new(Point::from_xy(x, y - 0.3 * ry), Point::from_xy(x, y - 0.3 * ry), u * 1.4,
             vec![GradientStop::new(0.0, rgb((c >> 1) & 0x7f7f7f, 1.0)), GradientStop::new(1.0, rgb(c, 1.0))], SpreadMode::Pad, Transform::identity()) { body.shader = g }
         self.fill(b.finish(), &body);
+        // Short jelly arms grow out of the body and reach up to steady a loaded stack.
+        for side in [-1.0f, 1.0f] {
+            let mut arm = PathBuilder::new();
+            arm.move_to(x + side * rx * 0.78, y + ry * 0.10);
+            arm.quad_to(x + side * u * 1.08, y - u * 0.12, x + side * u * 0.74, y - u * 0.62);
+            self.stroke(arm.finish(), rgb(c, 0.96), u * 0.19);
+        }
         let blink = if t % 3.6 < 0.14 { 0.15 } else { 1.0 };
         for s in [-1.0, 1.0] {
             let h = u * 0.24 * blink;
@@ -118,10 +133,77 @@ impl Canvas {
         self.fill(smile.finish(), &paint(rgb(0xFFF1D6, 1.0)));
     }
 
+    fn stroke(&mut self, path: Option<Path>, c: Color, width: f32) {
+        if let Some(path) = path {
+            self.px.stroke_path(&path, &paint(c), &Stroke {
+                width: width * self.s, line_cap: LineCap::Round, line_join: LineJoin::Round,
+                ..Stroke::default()
+            }, Transform::from_scale(self.s, self.s), None);
+        }
+    }
+    fn disc(&mut self, x: f32, y: f32, r: f32, c: Color) {
+        self.fill(PathBuilder::from_circle(x, y, r), &paint(c));
+    }
+    /// A quiet, living landscape borrowed from the Android Figment stage: rolling hills,
+    /// a little house, drifting clouds and trees. It stays behind the controls and mascot.
+    fn scenery(&mut self, t: f32, accent: u32) {
+        let horizon = H - 88.0;
+        for i in 0..5 {
+            let x = 285.0 + ((i as f32 * 183.0 + t * (5.0 + i as f32)) % 700.0);
+            let y = 76.0 + (i as f32 * 29.0).sin() * 9.0;
+            let r = 15.0 + (i as f32 * 7.0);
+            let cloud = rgb(0x9CA7C8, 0.035);
+            self.disc(x - r, y + 4.0, r * 0.72, cloud);
+            self.disc(x, y, r, cloud);
+            self.disc(x + r, y + 5.0, r * 0.7, cloud);
+            self.pill(x - r * 1.4, y + 3.0, r * 2.8, r * 0.7, r * 0.35, cloud);
+        }
+        for (base, amp, phase, alpha) in [
+            (horizon - 26.0, 18.0, 0.4, 0.055),
+            (horizon - 8.0, 25.0, 2.3, 0.085),
+            (horizon + 14.0, 13.0, 4.2, 0.10),
+        ] {
+            let mut p = PathBuilder::new();
+            p.move_to(250.0, H);
+            p.line_to(250.0, base);
+            for x in (250..=W as i32 + 8).step_by(5) {
+                let x = x as f32;
+                let y = base + (x * 0.012 + phase + t * 0.035).sin() * amp
+                    + (x * 0.027 + phase).sin() * amp * 0.24;
+                p.line_to(x, y);
+            }
+            p.line_to(W + 8.0, H); p.close();
+            self.fill(p.finish(), &paint(rgb(accent, alpha)));
+        }
+        // A tiny cottage and two rounded trees at the edge of the stage.
+        let hx = 744.0; let hy = horizon + 3.0;
+        self.pill(hx - 23.0, hy - 35.0, 46.0, 35.0, 3.0, rgb(0xC5A28D, 0.12));
+        let mut roof = PathBuilder::new();
+        roof.move_to(hx - 29.0, hy - 34.0); roof.line_to(hx, hy - 59.0);
+        roof.line_to(hx + 29.0, hy - 34.0); roof.close();
+        self.fill(roof.finish(), &paint(rgb(0xE7B59A, 0.18)));
+        self.pill(hx - 5.0, hy - 20.0, 10.0, 20.0, 2.0, rgb(0xE7B59A, 0.15));
+        self.pill(hx - 17.0, hy - 26.0, 9.0, 9.0, 2.0, rgb(0xF4D7B7, 0.20));
+        for (x, s) in [(676.0, 1.0), (790.0, 0.72)] {
+            self.pill(x - 2.0, hy - 35.0 * s, 4.0, 35.0 * s, 2.0, rgb(0xA9B9A0, 0.16));
+            self.disc(x, hy - 42.0 * s, 17.0 * s, rgb(0xA9B9A0, 0.12));
+            self.disc(x - 10.0 * s, hy - 34.0 * s, 11.0 * s, rgb(0xA9B9A0, 0.12));
+            self.disc(x + 10.0 * s, hy - 34.0 * s, 11.0 * s, rgb(0xA9B9A0, 0.12));
+        }
+        // Slow fireflies / meadow motes.
+        for i in 0..18 {
+            let x = 280.0 + ((i as f32 * 43.0 + t * (3.0 + (i % 4) as f32)) % 560.0);
+            let y = horizon - 8.0 - ((i as f32 * 31.0 + t * 5.0).sin().abs() * 42.0);
+            let a = 0.12 + (t * 1.4 + i as f32).sin().abs() * 0.12;
+            self.disc(x, y, 1.2 + (i % 3) as f32 * 0.35, rgb(0xF4D9A8, a));
+        }
+    }
+
     pub fn draw(&mut self, v: &View) {
         const INK: u32 = 0xE8EAEE;
         self.hits.clear();
         self.px.fill(rgb(0x07080A, 1.0));
+        self.scenery(v.t, v.colour);
         self.pill(12.0, 12.0, 240.0, H - 24.0, 20.0, rgb(INK, 0.05));
         self.text("nearby", 32.0, 52.0, 24.0, INK, 1.0, 0.0);
         if v.peers.is_empty() {
