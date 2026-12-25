@@ -77,16 +77,10 @@ class Figment(private val cols: Int) {
         pen.style = Paint.Style.FILL; g(v / 3); art.drawPath(path, pen)
         g((v * 1.7f).toInt().coerceAtMost(200)); pen.style = Paint.Style.STROKE; art.drawPath(crest, pen)
     }
-    /** Sleepy happy face, carved out of whatever is under it. */
-    private fun face(x: Float, y: Float, s: Float) {
-        box(x - 2.8f * s, y, x - 1.2f * s, y + s, 0, s); box(x + 1.2f * s, y, x + 2.8f * s, y + s, 0, s)
-        box(x - .8f * s, y + 1.8f * s, x + .8f * s, y + 2.8f * s, 0, s)
-    }
     private fun cloud(x: Float, y: Float, s: Float, v: Int, grow: Float) {
         val r = s * grow
         disc(x - r * 1.3f, y, r, v); disc(x, y - r * .7f, r * 1.5f, v); disc(x + r * 1.5f, y - r * .1f, r * 1.1f, v)
         box(x - r * 2.3f, y, x + r * 2.6f, y + r, v, r)
-        if (r > 4f) face(x, y - r * .7f, r * .28f)
     }
     private fun tree(x: Float, base: Float, s: Float, v: Int, t: Float) {
         val sway = sin(t * .4f + x) * s * .25f
@@ -110,7 +104,6 @@ class Figment(private val cols: Int) {
             if (wool) disc(x + e * s, base - 5.4f * s, s, 120)
             else { path.rewind(); path.moveTo(x + (e - 1) * s, base - 5.5f * s); path.lineTo(x + e * s, base - 8.4f * s); path.lineTo(x + (e + 1) * s, base - 5.5f * s); path.close(); g(225); art.drawPath(path, pen) }
         }
-        face(x + 3.2f * s, base - 4.4f * s, .65f * s)
         if (!wool) line(x - 3.5f * s, base - 2 * s, x - 6 * s, base - (4 + sin(t * .9f)) * s, 150, 1.4f * s)
     }
     private fun now(): Float {
@@ -125,7 +118,7 @@ class Figment(private val cols: Int) {
         val x = x0 + (x1 - x0) * p
         val y = base - sin(p * PI.toFloat()) * lift
         disc(x, y, rad * 1.2f, 255)
-        if (day) face(x, y - rad * .2f, rad * .24f) else disc(x + rad * .7f, y - rad * .5f, rad, 0)
+        if (!day) disc(x + rad * .7f, y - rad * .5f, rad, 0)
     }
     private fun clock(x: Float, y: Float, u: Float) {
         disc(x, y, 6 * u, 150); disc(x, y, 5 * u, 20)
@@ -259,7 +252,7 @@ class Figment(private val cols: Int) {
                 // the drift builds for as long as it keeps snowing
                 hill(f + 4 * u - min(t * .04f, 4f) * u, 1.5f * u, 1f, 90, w, h)
                 val gust = sin(t * .17f) * 8 * u + sin(t * .53f) * 3 * u
-                disc(mid + 20 * u, f + u, 5 * u, 190); disc(mid + 20 * u, f - 6 * u, 3.6f * u, 230); face(mid + 20 * u, f - 7 * u, .8f * u)
+                disc(mid + 20 * u, f + u, 5 * u, 190); disc(mid + 20 * u, f - 6 * u, 3.6f * u, 230)
                 for (i in 0 until 220) {
                     val z = .3f + seed[i] * .7f
                     val y = (seed[i + 250] * h + t * 9 * u * z) % h
