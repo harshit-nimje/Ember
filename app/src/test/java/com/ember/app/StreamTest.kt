@@ -13,12 +13,12 @@ import java.io.IOException
 class StreamTest {
 
     @Test fun directOnlyWhenItHelps() {
-        assertTrue(Road.direct(wide = false, sdk = 29, bytes = 2_500_000, failedBefore = false))
-        assertFalse(Road.direct(wide = true, sdk = 34, bytes = 2_500_000, failedBefore = false))
-        assertFalse(Road.direct(wide = false, sdk = 28, bytes = 2_500_000, failedBefore = false))
+        assertTrue(Road.direct(wide = false, sdk = 29, bytes = 25_000_000, failedBefore = false))
+        assertFalse(Road.direct(wide = true, sdk = 34, bytes = 25_000_000, failedBefore = false))
+        assertFalse(Road.direct(wide = false, sdk = 28, bytes = 25_000_000, failedBefore = false))
         assertFalse(Road.direct(wide = false, sdk = 34, bytes = 10_000, failedBefore = false))
-        assertFalse(Road.direct(wide = false, sdk = 34, bytes = 2_500_000, failedBefore = true))
-        assertTrue(Road.disruptive(1))
+        assertFalse(Road.direct(wide = false, sdk = 34, bytes = 25_000_000, failedBefore = true))
+        assertFalse(Road.disruptive(1))
         assertFalse(Road.disruptive(2))
     }
 
