@@ -124,6 +124,7 @@ jobs:
           d=$(grep -oP '^version\s*=\s*"\K[^"]+' desktop-rs/Cargo.toml)
           mkdir -p out
           cp desktop-rs/target/release/ember.exe "out/Ember-$d.exe"
+          v=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
           echo "tag=v$v-b${{ github.run_number }}" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
@@ -135,3 +136,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$tag" >/dev/null 2>&1; then gh release upload "$tag" out/*.exe; fi
+

@@ -1,11 +1,12 @@
 //! The window's picture. No Windows calls, so it can be rendered and checked anywhere.
 use tiny_skia::*;
+use crate::mascot::{self, Mascot};
 
 pub const W: f32 = 820.0;
 pub const H: f32 = 560.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { Pick(usize), Add, Remove(usize), Send, Cancel, Folder }
+pub enum Act { Pick(usize), Add, Remove(usize), Send, Cancel, Folder, Poke, Update }
 
 pub struct View<'a> {
     pub colour: u32,
@@ -14,10 +15,10 @@ pub struct View<'a> {
     pub files: &'a [(String, String)], // name, size
     pub progress: Option<u64>,
     pub status: &'a str,
-    pub t: f32,
+    pub update: Option<&'a str>,
 }
 
-pub struct Canvas { pub px: Pixmap, pub hits: Vec<(Rect, Act)>, font: fontdue::Font, s: f32 }
+pub struct Canvas { pub px: Pixmap, pub hits: Vec<(Rect, Act)>, pub mascot: Mascot, font: fontdue::Font, s: f32 }
 
 fn rgb(c: u32, a: f32) -> Color {
     Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, (a * 255.0) as u8)
@@ -32,7 +33,7 @@ fn paint(c: Color) -> Paint<'static> {
 impl Canvas {
     pub fn new(scale: f32) -> Canvas {
         let font = fontdue::Font::from_bytes(&include_bytes!("../../desktop/serif.ttf")[..], Default::default()).expect("bundled font");
-        Canvas { px: Pixmap::new((W * scale) as u32, (H * scale) as u32).expect("size"), hits: Vec::new(), font, s: scale }
+        Canvas { px: Pixmap::new((W * scale) as u32, (H * scale) as u32).expect("size"), hits: Vec::new(), mascot: Mascot::default(), font, s: scale }
     }
     fn fill(&mut self, path: Option<Path>, p: &Paint) {
         if let Some(path) = path { self.px.fill_path(&path, p, FillRule::Winding, Transform::from_scale(self.s, self.s), None) }
@@ -79,49 +80,15 @@ impl Canvas {
         self.text(label, x + w / 2.0, y + 28.0, 17.0, ink, 1.0, 0.5);
         if let Some(r) = Rect::from_xywh(x, y, w, 44.0) { self.hits.push((r, act)) }
     }
-    /// The phone's blob: body, tuft, feet, lit face.
-    fn mascot(&mut self, x: f32, y: f32, u: f32, c: u32, t: f32, happy: bool) {
-        let squash = (t * 2.2).sin() * 0.03;
-        let (rx, ry) = (u * (1.0 + squash * 0.5), u * (1.0 - squash * 0.5));
-        let y = y - if happy { (t * 7.0).sin().abs() * u * 0.16 } else { 0.0 };
-        self.glow(x, y, u * 2.3, c, 0.30);
-        for s in [-1.0, 1.0] {
-            self.pill(x + s * rx * 0.42 - u * 0.2, y + ry * 0.45, u * 0.4, u * 0.42, u * 0.2, rgb(c, 1.0));
-            self.pill(x + s * rx * 0.98 - u * 0.2, y + ry * 0.05, u * 0.4, u * 0.55, u * 0.2, rgb(c, 1.0));
-        }
-        let mut b = PathBuilder::new();
-        let p = |a: f32, d: f32| (x + a * rx, y + d * ry);
-        b.move_to(x, y - 0.7 * ry);
-        for v in [[0.58, -0.7, 1.0, -0.28, 1.0, 0.18], [1.0, 0.56, 0.66, 0.7, 0.0, 0.7], [-0.66, 0.7, -1.0, 0.56, -1.0, 0.18], [-1.0, -0.28, -0.58, -0.7, 0.0, -0.7]] {
-            let (a, m, d) = (p(v[0], v[1]), p(v[2], v[3]), p(v[4], v[5]));
-            b.cubic_to(a.0, a.1, m.0, m.1, d.0, d.1);
-        }
-        b.close();
-        b.move_to(p(-0.27, -0.66).0, p(-0.27, -0.66).1);
-        for v in [[-0.36, -0.9, -0.1, -1.2, 0.23, -1.13], [0.1, -1.0, 0.7, -0.95, 0.72, -0.36], [0.45, -0.55, 0.1, -0.68, -0.27, -0.66]] {
-            let (a, m, d) = (p(v[0], v[1]), p(v[2], v[3]), p(v[4], v[5]));
-            b.cubic_to(a.0, a.1, m.0, m.1, d.0, d.1);
-        }
-        let mut body = paint(rgb(c, 1.0));
-        if let Some(g) = RadialGradient::new(Point::from_xy(x, y - 0.3 * ry), Point::from_xy(x, y - 0.3 * ry), u * 1.4,
-            vec![GradientStop::new(0.0, rgb((c >> 1) & 0x7f7f7f, 1.0)), GradientStop::new(1.0, rgb(c, 1.0))], SpreadMode::Pad, Transform::identity()) { body.shader = g }
-        self.fill(b.finish(), &body);
-        let blink = if t % 3.6 < 0.14 { 0.15 } else { 1.0 };
-        for s in [-1.0, 1.0] {
-            let h = u * 0.24 * blink;
-            self.pill(x + s * u * 0.3 - u * 0.08, y + u * 0.12 - h / 2.0, u * 0.16, h, (u * 0.08).min(h / 2.0), rgb(0xFFF1D6, 1.0));
-        }
-        let mut smile = PathBuilder::new();
-        smile.move_to(x - u * 0.13, y + u * 0.27);
-        smile.quad_to(x, y + u * 0.46, x + u * 0.13, y + u * 0.27);
-        smile.quad_to(x, y + u * 0.35, x - u * 0.13, y + u * 0.27);
-        self.fill(smile.finish(), &paint(rgb(0xFFF1D6, 1.0)));
-    }
-
     pub fn draw(&mut self, v: &View) {
         const INK: u32 = 0xE8EAEE;
         self.hits.clear();
         self.px.fill(rgb(0x07080A, 1.0));
+        for gy in 0..(H / 10.0) as usize {
+            for gx in 0..(W / 10.0) as usize {
+                self.fill(PathBuilder::from_circle(gx as f32 * 10.0 + 5.0, gy as f32 * 10.0 + 5.0, 0.8), &paint(rgb(v.colour, 0.14)));
+            }
+        }
         self.pill(12.0, 12.0, 240.0, H - 24.0, 20.0, rgb(INK, 0.05));
         self.text("nearby", 32.0, 52.0, 24.0, INK, 1.0, 0.0);
         if v.peers.is_empty() {
@@ -132,7 +99,9 @@ impl Canvas {
             let y = 72.0 + i as f32 * 66.0;
             let on = v.selected == Some(i);
             self.pill(22.0, y, 220.0, 58.0, 16.0, rgb(if on { v.colour } else { INK }, if on { 0.22 } else { 0.04 }));
-            self.mascot(52.0, y + 31.0, 15.0, *colour, v.t + i as f32, on);
+            let mut small = Mascot::default();
+            (small.t, small.happy) = (self.mascot.t + i as f32, on);
+            mascot::draw(&mut self.px, self.s, 52.0, y + 30.0, 15.0, *colour, &small);
             if *pc { self.pill(40.0, y + 7.0, 24.0, 14.0, 3.0, rgb(0xC8CBD3, 1.0)) } // a laptop on its head
             self.text(&label.chars().take(18).collect::<String>(), 82.0, y + 35.0, 16.0, INK, 1.0, 0.0);
             if let Some(r) = Rect::from_xywh(22.0, y, 220.0, 58.0) { self.hits.push((r, Act::Pick(i))) }
@@ -150,7 +119,10 @@ impl Canvas {
                     &paint(rgb(if done { v.colour } else { INK }, if done { 1.0 } else { 0.2 })));
             }
         }
-        self.mascot(cx, 160.0, 62.0, v.colour, v.t, v.progress.is_some());
+        mascot::draw(&mut self.px, self.s, cx, 160.0, 62.0, v.colour, &self.mascot);
+        if let Some((say, a)) = self.mascot.thought() { self.text(say, cx, 40.0, 17.0, INK, a * 0.75, 0.5) }
+        if let Some(r) = Rect::from_xywh(cx - 80.0, 90.0, 160.0, 140.0) { self.hits.push((r, Act::Poke)) }
+        if let Some(ver) = v.update { self.button(&format!("update to {ver}"), W - 190.0, 20.0, 170.0, rgb(v.colour, 0.9), 0x07080A, Act::Update) }
         if let Some(p) = v.progress {
             self.text(&format!("{p}%"), cx, 340.0, 44.0, INK, 1.0, 0.5);
             self.button("cancel", cx - 80.0, H - 84.0, 160.0, rgb(INK, 0.12), INK, Act::Cancel);
@@ -176,3 +148,4 @@ impl Canvas {
         self.text(v.status, cx, H - 16.0, 14.0, INK, 0.6, 0.5);
     }
 }
+

@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod draw;
+mod mascot;
+mod update;
 mod net;
 mod ui;
 mod transfer;
@@ -70,6 +72,18 @@ fn incoming(s: TcpStream) {
     }
 }
 
+fn run_update() {
+    std::thread::spawn(|| {
+        if transfer::progress().is_some() { return notify("Finish the transfer first") }
+        if update::FOUND.lock().unwrap().is_none() && !update::check() { return notify("Ember is up to date") }
+        notify("Downloading update…");
+        match update::install() {
+            Ok(()) => { win::hotspot_stop(); std::process::exit(0) }
+            Err(e) => notify(&format!("Update failed: {e}")),
+        }
+    });
+}
+
 fn pick() -> Vec<PathBuf> {
     let mut buf = vec![0u16; 65536];
     unsafe {
@@ -129,6 +143,7 @@ unsafe fn menu(w: HWND) {
     AppendMenuW(m, check(win::hotspot_on()), 4, wide("Offline mode (no Wi-Fi)").as_ptr());
     let startup = win::startup_on();
     AppendMenuW(m, check(startup), 5, wide("Start with Windows").as_ptr());
+    AppendMenuW(m, MF_STRING, 7, wide("Update Ember").as_ptr());
     AppendMenuW(m, MF_STRING, 1, wide("Quit").as_ptr());
     let mut p: POINT = std::mem::zeroed();
     GetCursorPos(&mut p);
@@ -137,6 +152,7 @@ unsafe fn menu(w: HWND) {
         1 => { win::hotspot_stop(); DestroyWindow(w); }
         2 => transfer::cancel(),
         6 => ui::open(),
+        7 => run_update(),
         3 => { if let Some(me) = ME.get() { win::open(&me.dir) } }
         4 => win::hotspot_toggle(notify),
         5 => win::set_startup(!startup),
@@ -178,6 +194,8 @@ fn identity(user: &std::path::Path) -> transfer::Me {
 
 fn main() {
     unsafe {
+        // the old copy needs a moment to exit after an update
+        if std::env::args().any(|a| a == "--updated") { std::thread::sleep(Duration::from_secs(2)) }
         CreateMutexW(null(), 0, wide("EmberRustTray").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
@@ -203,6 +221,7 @@ fn main() {
         let w = CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, null_mut(), null_mut(), c.hInstance, null());
         let _ = WINDOW.set(w as usize);
         add_icon(w);
+        std::thread::spawn(|| if update::check() { notify("A new Ember is ready. Open Ember and click update.") });
         // Started by Windows at login: stay in the tray.
         if !std::env::args().any(|a| a == "--tray") { ui::open() }
         let mut m: MSG = std::mem::zeroed();
@@ -211,3 +230,4 @@ fn main() {
         }
     }
 }
+

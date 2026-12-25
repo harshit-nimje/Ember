@@ -18,7 +18,7 @@ static FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static STATUS: Mutex<String> = Mutex::new(String::new());
 static OPEN: AtomicIsize = AtomicIsize::new(0);
 
-struct State { canvas: Canvas, selected: Option<SocketAddr>, shown: Vec<SocketAddr>, born: Instant, scale: f32 }
+struct State { canvas: Canvas, selected: Option<SocketAddr>, shown: Vec<SocketAddr>, last: Instant, mouse: Option<(f32, f32)>, down: bool, scale: f32 }
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
 
 pub fn status(s: &str) { *STATUS.lock().unwrap() = s.into() }
@@ -46,7 +46,16 @@ fn render(st: &mut State) {
         f.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         size(f.metadata().map_or(0, |m| m.len())),
     )).collect();
+    let dt = st.last.elapsed().as_secs_f32().min(0.05);
+    st.last = Instant::now();
     let status = STATUS.lock().unwrap().clone();
+    let m = &mut st.canvas.mascot;
+    m.loaded(files.len());
+    let busy = crate::transfer::progress().is_some();
+    if m.busy && !busy && (status.starts_with('S') || status.starts_with('R')) { m.poke() }
+    m.busy = busy;
+    m.step(dt, st.mouse.map(|p| ((p.0 - 536.0) / 200.0, (p.1 - 160.0) / 160.0)));
+    let update = crate::update::FOUND.lock().unwrap().as_ref().map(|f| f.0.clone());
     st.canvas.draw(&View {
         colour: crate::ME.get().map_or(0xFF8A4C, |m| m.colour),
         peers: &list,
@@ -54,7 +63,7 @@ fn render(st: &mut State) {
         files: &files,
         progress: crate::transfer::progress(),
         status: &status,
-        t: st.born.elapsed().as_secs_f32(),
+        update: update.as_deref(),
     });
 }
 
@@ -74,6 +83,8 @@ fn click(st: &mut State, x: f32, y: f32) {
     let hit = st.canvas.hits.iter().rev().find(|(r, _)| x >= r.left() && x < r.right() && y >= r.top() && y < r.bottom()).map(|h| h.1);
     let busy = crate::transfer::progress().is_some();
     match hit {
+        Some(Act::Poke) => st.canvas.mascot.poke(),
+        Some(Act::Update) => crate::run_update(),
         Some(Act::Pick(i)) => st.selected = st.shown.get(i).copied(),
         Some(Act::Add) => { std::thread::spawn(|| add(crate::pick())); }
         Some(Act::Remove(i)) => { let mut f = FILES.lock().unwrap(); if i < f.len() { f.remove(i); } }
@@ -93,7 +104,15 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_PAINT => STATE.with_borrow_mut(|s| if let Some(st) = s { render(st); paint(w, st) }),
         WM_ERASEBKGND => return 1,
         WM_LBUTTONUP => STATE.with_borrow_mut(|s| if let Some(st) = s {
+            st.down = false;
             click(st, (lp & 0xFFFF) as i16 as f32 / st.scale, (lp >> 16) as i16 as f32 / st.scale);
+        }),
+        WM_LBUTTONDOWN => STATE.with_borrow_mut(|s| if let Some(st) = s { st.down = true }),
+        WM_MOUSEMOVE => STATE.with_borrow_mut(|s| if let Some(st) = s {
+            let p = ((lp & 0xFFFF) as i16 as f32 / st.scale, (lp >> 16) as i16 as f32 / st.scale);
+            st.mouse = Some(p);
+            // rubbing with the button held is petting
+            if wp & 1 != 0 && st.down && (p.0 - 536.0).hypot(p.1 - 160.0) < 80.0 { st.canvas.mascot.pet() }
         }),
         WM_DROPFILES => {
             let drop = wp as HDROP;
@@ -129,12 +148,13 @@ pub fn open() {
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let mut r = RECT { left: 0, top: 0, right: (W * scale) as i32, bottom: (H * scale) as i32 };
         AdjustWindowRect(&mut r, style, 0);
-        STATE.set(Some(State { canvas: Canvas::new(scale), selected: None, shown: Vec::new(), born: Instant::now(), scale }));
+        STATE.set(Some(State { canvas: Canvas::new(scale), selected: None, shown: Vec::new(), last: Instant::now(), mouse: None, down: false, scale }));
         let w = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), c.hInstance, null());
         OPEN.store(w as isize, Ordering::SeqCst);
         DragAcceptFiles(w, 1);
-        SetTimer(w, 1, 40, None);
+        SetTimer(w, 1, 30, None);
         ShowWindow(w, SW_SHOW);
         SetForegroundWindow(w);
     }
 }
+
