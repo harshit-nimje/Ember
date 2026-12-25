@@ -339,7 +339,7 @@ fun Root(vm: TapViewModel) {
     }
     val scenery = Settings.scenery && phase is Phase.Neutral && side == 0f
     // Leaving home dissolves it letter by letter; coming back writes it in again.
-    val presence by animateFloatAsState(if (scenery) 1f else 0f, tween(if (scenery) 600 else 320), label = "ascii")
+    val presence by animateFloatAsState(if (scenery) 1f else 0f, tween(if (scenery) 1800 else 700), label = "ascii")
     val showing = Settings.scenery && (scenery || presence > 0f)
     LaunchedEffect(showing, figment) {
         if (showing) while (true) withFrameMillis { figment.tick = it }
