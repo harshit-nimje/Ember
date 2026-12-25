@@ -205,6 +205,9 @@ fun Root(vm: TapViewModel) {
         dragging = dragging,
     )
 
+    // Spatial scenery off keeps the plain bead on the line.
+    val porter = rememberPorter(phase, Settings.scenery)
+
     LaunchedEffect(settle, glide, dragging) {
         if (dragging) return@LaunchedEffect        // the finger is in charge; stop any glide mid-flight
         dragVelocityY = 0f
@@ -375,7 +378,12 @@ fun Root(vm: TapViewModel) {
 
                 val b = breath.value
                 val moving = phase as? Phase.Moving
-                if (moving != null) {
+                if (moving != null && Settings.scenery) {
+                    drawPorter(
+                        porter, glow, PagePad.toPx(), size.width - PagePad.toPx(), at.y,
+                        darkTheme, p.ink, p.accent,
+                    )
+                } else if (moving != null) {
                     // The orb becomes a bead on a line: the line is the batch, the bead is how far it has got.
                     val frac =
                         if (moving.total > 0) (moving.done.toFloat() / moving.total).coerceIn(0f, 1f) else 0f
@@ -392,19 +400,22 @@ fun Root(vm: TapViewModel) {
                     val r = size.width * .19f * orbScale * (1f + .04f * b)
                     if (orbAlpha > 0.01f && r > 1f) {
                         val mood = mascot.moodFor(phase, sendFiles.size, sad != null)
-                        drawEmberMascot(
-                            c = glow,
-                            anchor = at,
-                            r = r,
-                            alpha = orbAlpha * (1f - cover),
-                            breath = b,
-                            state = mascot,
-                            mood = mood,
-                            files = sendFiles,
-                            darkTheme = darkTheme,
-                            inkColor = p.ink,
-                            accentColor = p.accent,
-                        )
+                        val orb: DrawScope.() -> Unit = {
+                            drawEmberMascot(
+                                c = glow,
+                                anchor = at,
+                                r = r,
+                                alpha = orbAlpha * (1f - cover),
+                                breath = b,
+                                state = mascot,
+                                mood = mood,
+                                files = sendFiles,
+                                darkTheme = darkTheme,
+                                inkColor = p.ink,
+                                accentColor = p.accent,
+                            )
+                        }
+                        if (phase is Phase.Done && Settings.scenery) porterFinale(porter, glow, at, r, orb) else orb()
                     }
                 }
 
