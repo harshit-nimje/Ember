@@ -49,7 +49,8 @@ pub fn start(name: String, colour: u32, incoming: fn(TcpStream)) -> std::io::Res
             let text = String::from_utf8_lossy(&buf[..n]);
             if let Some((id, tcp_port, kind, colour, name)) = parse(&text, &me) {
                 let mut map = seen.lock().unwrap();
-                // Anyone on the network can send these, so the list is capped.
+                // Anyone on the network can send these, so the list is capped. Stale ones must not fill it.
+                map.retain(|_, v| v.seen.elapsed() < Duration::from_secs(7));
                 if map.len() < 32 || map.contains_key(id) {
                     let label = format!("{} ({})", name.chars().take(24).collect::<String>(), if kind == "pc" { "computer" } else { "phone" });
                     map.insert(id.into(), Peer { label, pc: kind == "pc", colour: colour & 0xFFFFFF, at: SocketAddr::new(from.ip(), tcp_port), seen: Instant::now() });

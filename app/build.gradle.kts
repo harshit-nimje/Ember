@@ -22,8 +22,8 @@ android {
         applicationId = "com.ember.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 56
-        versionName = "3.3.4"
+        versionCode = 57
+        versionName = "3.4.0"
     }
 
     signingConfigs {

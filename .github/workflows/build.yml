@@ -111,15 +111,17 @@ jobs:
             echo "windres: $d"
           fi
 
+      - name: Test
+        working-directory: desktop-rs
+        run: cargo test --release
+
       - name: Build the exe
         working-directory: desktop-rs
         run: cargo build --release
 
       - name: Name the exe and read the tag
         run: |
-          v=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
-          # the desktop app has its own line: 1.<android minor>.<android patch>, so 3.1.0 ships as 1.1.0
-          d="1.${v#*.}"
+          d=$(grep -oP '^version\s*=\s*"\K[^"]+' desktop-rs/Cargo.toml)
           mkdir -p out
           cp desktop-rs/target/release/ember.exe "out/Ember-$d.exe"
           echo "tag=v$v-b${{ github.run_number }}" >> "$GITHUB_ENV"
