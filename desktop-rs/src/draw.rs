@@ -80,13 +80,13 @@ impl Canvas {
         if let Some(r) = Rect::from_xywh(x, y, w, 44.0) { self.hits.push((r, act)) }
     }
     /// The phone's blob: body, tuft, feet, lit face.
-    fn mascot(&mut self, x: f32, y: f32, u: f32, c: u32, t: f32, happy: bool) {
+    fn mascot(&mut self, x: f32, y: f32, u: f32, c: u32, t: f32, happy: bool, loaded: bool) {
         let squash = (t * 2.2).sin() * 0.03;
         let (rx, ry) = (u * (1.0 + squash * 0.5), u * (1.0 - squash * 0.5));
         let y = y - if happy { (t * 7.0).sin().abs() * u * 0.16 } else { 0.0 };
         self.glow(x, y, u * 2.3, c, 0.30);
         // Queued files balance on its head; each card has a tiny drop shadow and a paper mark.
-        if happy { for i in 0..3 {
+        if loaded { for i in 0..3 {
             let yy = y - u * (1.02 + i as f32 * 0.27);
             self.pill(x - u * 0.64 + i as f32 * 2.0, yy - u * 0.15, u * 1.28, u * 0.30, u * 0.07, rgb(0x000000, 0.22));
             self.pill(x - u * 0.64 + i as f32 * 2.0, yy - u * 0.19, u * 1.28, u * 0.30, u * 0.07, rgb(0xFFD3BF, 0.96));
@@ -214,7 +214,7 @@ impl Canvas {
             let y = 72.0 + i as f32 * 66.0;
             let on = v.selected == Some(i);
             self.pill(22.0, y, 220.0, 58.0, 16.0, rgb(if on { v.colour } else { INK }, if on { 0.22 } else { 0.04 }));
-            self.mascot(52.0, y + 31.0, 15.0, *colour, v.t + i as f32, on);
+            self.mascot(52.0, y + 31.0, 15.0, *colour, v.t + i as f32, on, false);
             if *pc { self.pill(40.0, y + 7.0, 24.0, 14.0, 3.0, rgb(0xC8CBD3, 1.0)) } // a laptop on its head
             self.text(&label.chars().take(18).collect::<String>(), 82.0, y + 35.0, 16.0, INK, 1.0, 0.0);
             if let Some(r) = Rect::from_xywh(22.0, y, 220.0, 58.0) { self.hits.push((r, Act::Pick(i))) }
@@ -232,7 +232,7 @@ impl Canvas {
                     &paint(rgb(if done { v.colour } else { INK }, if done { 1.0 } else { 0.2 })));
             }
         }
-        self.mascot(cx, 160.0, 62.0, v.colour, v.t, v.progress.is_some());
+        self.mascot(cx, 160.0, 62.0, v.colour, v.t, v.progress.is_some(), !v.files.is_empty());
         if let Some(p) = v.progress {
             self.text(&format!("{p}%"), cx, 340.0, 44.0, INK, 1.0, 0.5);
             self.button("cancel", cx - 80.0, H - 84.0, 160.0, rgb(INK, 0.12), INK, Act::Cancel);
