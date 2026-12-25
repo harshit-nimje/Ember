@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
+import java.util.UUID
 import androidx.annotation.RequiresApi
 import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.common.api.ApiException
@@ -96,8 +98,18 @@ class Courier(context: Context, private val out: Out) {
 
     /** The last few stages this link reached. Only ever read to explain a failure. */
     private val trace = ArrayDeque<String>()
+    private val traceSession = UUID.randomUUID().toString().take(8)
+    private var tapAt = 0L
+
+    /** Milliseconds since this phone's tap, on its own monotonic clock. Never log secrets or names. */
+    private fun log(event: String) {
+        val zero = if (role == Role.RECEIVE) Armed.touches.value else tapAt
+        val t = if (zero == 0L) -1L else SystemClock.elapsedRealtime() - zero
+        Log.i("EmberT", "t=$t sid=$traceSession role=$role try=$attempts $event")
+    }
 
     private fun mark(stage: String) {
+        log(stage)
         if (trace.lastOrNull() == stage) return
         trace.addLast(stage)
         while (trace.size > 5) trace.removeFirst()
@@ -233,8 +245,10 @@ class Courier(context: Context, private val out: Out) {
         // A delayed restart must not outlive a stop, a proven link or a rename.
         if (role != Role.RECEIVE || advertisingId != name) return
         val options = AdvertisingOptions.Builder().setStrategy(strategy)
-        if (!plain) options.setConnectionType(ConnectionType.DISRUPTIVE)
-        client.startAdvertising(name, SERVICE_ID, lifecycle, options.build()).addOnFailureListener { e ->
+        if (!plain && Road.DISRUPTIVE_FIRST) options.setConnectionType(ConnectionType.DISRUPTIVE)
+        client.startAdvertising(name, SERVICE_ID, lifecycle, options.build())
+            .addOnSuccessListener { log("advertising disruptive=${!plain && Road.DISRUPTIVE_FIRST}") }
+            .addOnFailureListener { e ->
             // Forget the name, or the retry thinks we are already findable and never advertises again.
             if (role == Role.RECEIVE) { advertisingId = null; radioFailed(e) }
         }
@@ -276,6 +290,8 @@ class Courier(context: Context, private val out: Out) {
         if (role != Role.SEND) { out.retry("Not looking for phones yet. Try again."); return }
         // Asking the instant the tap reads can beat the other phone to it, and costs a whole retry.
         cancelTap()
+        tapAt = SystemClock.elapsedRealtime()
+        log("tap")
         val go = Runnable {
             tapWait = null
             if (role == Role.SEND) {
@@ -384,9 +400,14 @@ class Courier(context: Context, private val out: Out) {
     /** Bytes started on Bluetooth crawl, so wait (briefly) for the upgrade to Wi-Fi. */
     private fun startSending(to: String) {
         if (began) return
+        log("peerOk startSending wide=$wide")
         began = true
         sendIndex = 0
-        if (wide) { road = "nearby wi-fi"; sendNext(to); return }
+        if (!Road.direct(wide, Build.VERSION.SDK_INT, files.sumOf { it.meta.size }, directFailed)) {
+            road = if (wide) "nearby wi-fi" else "nearby, slow link"
+            sendNext(to)
+            return
+        }
         val go = Runnable {
             waiting = null
             if (Road.direct(wide, Build.VERSION.SDK_INT, files.sumOf { it.meta.size }, directFailed)) {
@@ -610,7 +631,9 @@ class Courier(context: Context, private val out: Out) {
         } else {
             client.requestConnection(me, id, lifecycle)
         }
+        log("request disruptive=${Road.disruptive(attempts)}")
         task.addOnFailureListener { e ->
+            log("request failed code=${(e as? ApiException)?.statusCode}")
             if (role != Role.SEND || linked) return@addOnFailureListener
             when ((e as? ApiException)?.statusCode) {
                 CommonStatusCodes.API_NOT_CONNECTED,
@@ -683,6 +706,7 @@ class Courier(context: Context, private val out: Out) {
             // Optional in this SDK version, and null on many devices. Left null it would short-circuit every
             // message below, so the link would come up and then say nothing at all.
             auth = info.rawAuthenticationToken ?: EMPTY
+            log("initiated token=${info.rawAuthenticationToken != null}")
             mark("knock")
             // The other side has answered. Accepting can take a while, so stop the clock that would tear it down.
             if (role == Role.SEND) {
@@ -704,6 +728,7 @@ class Courier(context: Context, private val out: Out) {
         }
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
+            log("result code=${result.status.statusCode}")
             if (endpointId != peer || finished) return
             if (!result.status.isSuccess) {
                 // A link that is already up and already proven is not on trial again. Nearby re-negotiates the
@@ -771,6 +796,7 @@ class Courier(context: Context, private val out: Out) {
 
     private val payloads = object : PayloadCallback() {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
+            log("rx type=${payload.type} bytes=${payload.asBytes()?.size ?: payload.asFile()?.size}")
             if (finished || endpointId != peer) return
             when (payload.type) {
                 Payload.Type.BYTES -> payload.asBytes()?.let { message(endpointId, it) }
@@ -794,6 +820,9 @@ class Courier(context: Context, private val out: Out) {
 
         override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
             if (finished || endpointId != peer) return
+            if (update.status != PayloadTransferUpdate.Status.IN_PROGRESS) {
+                log("payload status=${update.status} bytes=${update.totalBytes}")
+            }
             val mine = if (role == Role.SEND) filePayloadId else incomingId
             if (mine == 0L || update.payloadId != mine) return
             when (update.status) {
@@ -902,6 +931,8 @@ class Courier(context: Context, private val out: Out) {
         }
         val a = auth ?: EMPTY
         if (b.isEmpty()) return
+        val who = b[0].toInt().toChar()
+        if (who == Wire.SENDER || who == Wire.RECEIVER) log("proof ok=${proves(b, who, h.secret, a)}")
         when (b[0].toInt().toChar()) {
             Wire.SENDER -> if (role == Role.RECEIVE && !peerOk) {
                 if (proves(b, Wire.SENDER, h.secret, a)) {
