@@ -7,8 +7,8 @@ import kotlin.math.*
 import kotlin.random.Random
 
 /**
- * Ember's projection: a scene painted in greys on a tiny bitmap, one pixel per dot, then shown as a fixed
- * lattice. Position never changes; size and strength carry the art and the depth.
+ * Ember's world in ASCII: a scene painted in greys on a tiny bitmap, one pixel per character. Edges become
+ * strokes, fills become a density ramp.
  */
 class Figment(private val cols: Int) {
     private enum class Scene { LOUNGE, BEDROOM, RAIN, CLOUDS, MEADOW, PADDY, SNOW }
@@ -22,10 +22,10 @@ class Figment(private val cols: Int) {
     private var bmp: Bitmap? = null
     private var art = Canvas()
     private var px = IntArray(0)
-    private var bins = emptyArray<FloatArray>()
-    private val used = IntArray(LEVELS)
+    private var lines = emptyArray<CharArray>()
+    private var delivered = false
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val type = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE }
     private val path = Path()
     private val seed = Random(7).let { r -> FloatArray(1024) { r.nextFloat() } }
 
@@ -48,7 +48,7 @@ class Figment(private val cols: Int) {
             else -> listOf(Scene.BEDROOM, Scene.LOUNGE, Scene.SNOW, Scene.RAIN)
         }
         scene = pool.filter { it != scene }.ifEmpty { pool }.random(Random(k))
-        period = k; born = tick; gloomy = false; glad = false
+        period = k; born = tick; delivered = glad; gloomy = false; glad = false
     }
 
     private fun g(v: Int) { pen.color = Color.rgb(v, v, v); pen.style = Paint.Style.FILL }
@@ -69,14 +69,39 @@ class Figment(private val cols: Int) {
         for (i in 0 until 7) disc(x + (i - 3) * s * .7f, y - sin(i * .52f) * s * .7f + seed[i] * s * .3f, s * (.5f + seed[i + 9] * .6f) * grow, v)
     }
 
+    private fun now(): Float {
+        val c = java.util.Calendar.getInstance()
+        return c.get(java.util.Calendar.HOUR_OF_DAY) + c.get(java.util.Calendar.MINUTE) / 60f
+    }
+    /** Sun from 6 to 18, crescent otherwise, crossing the sky between [x0] and [x1]. */
+    private fun sky(x0: Float, x1: Float, base: Float, lift: Float, rad: Float) {
+        val hour = now()
+        val day = hour >= 6f && hour < 18f
+        val p = ((hour + 6f) % 12f) / 12f
+        val x = x0 + (x1 - x0) * p
+        val y = base - sin(p * PI.toFloat()) * lift
+        disc(x, y, rad, 255)
+        if (!day) disc(x + rad * .5f, y - rad * .3f, rad * .85f, 0)
+    }
+    private fun clock(x: Float, y: Float, u: Float) {
+        disc(x, y, 6 * u, 150); disc(x, y, 5 * u, 20)
+        val hour = now()
+        fun hand(turn: Float, len: Float) {
+            val a = turn * 2 * PI.toFloat()
+            line(x, y, x + sin(a) * len, y - cos(a) * len, 255, u)
+        }
+        hand(hour / 12f, 2.8f * u); hand(hour % 1f, 4.3f * u)
+    }
+
     /** [w] x [h] is the lattice, [f] the floor row under Ember, [t] seconds. */
     private fun paint(w: Float, h: Float, f: Float, t: Float) {
         val u = w / 64f
         val mid = w / 2
         fun window(x: Float, y: Float) {
-            box(x, y, x + 18 * u, y + 22 * u, 140); box(x + u, y + u, x + 17 * u, y + 21 * u, 30, 0f)
-            disc(x + 12 * u, y + 6 * u, 3 * u, 255); disc(x + 13.5f * u, y + 5 * u, 2.6f * u, 30)
-            for (i in 0 until 14) disc(x + 2 * u + seed[i] * 14 * u, y + 2 * u + seed[i + 20] * 18 * u, .5f, (110 + 100 * sin(t * .8f + i * 3)).toInt())
+            box(x, y, x + 18 * u, y + 22 * u, 140); box(x + u, y + u, x + 17 * u, y + 21 * u, 0, 0f)
+            val hour = now()
+            if (hour < 6f || hour >= 18f) for (i in 0 until 14) disc(x + 2 * u + seed[i] * 14 * u, y + 2 * u + seed[i + 20] * 18 * u, .5f, (110 + 100 * sin(t * .8f + i * 3)).toInt())
+            sky(x + 4 * u, x + 14 * u, y + 17 * u, 12 * u, 2.5f * u)
             line(x + 9 * u, y, x + 9 * u, y + 22 * u, 110); line(x, y + 11 * u, x + 18 * u, y + 11 * u, 110)
         }
         fun floor() {
@@ -85,7 +110,12 @@ class Figment(private val cols: Int) {
         }
         when (scene) {
             Scene.LOUNGE -> {
-                floor(); window(4 * u, f - 46 * u)
+                floor(); window(4 * u, f - 46 * u); clock(32 * u, f - 40 * u, u)
+                // one frame on the wall for each phone Ember has met
+                for (i in 0 until min(com.ember.app.Friends.all.size, 6)) {
+                    val x = (25 + i % 3 * 8) * u; val y = f - (30 - i / 3 * 8) * u
+                    box(x, y, x + 6 * u, y + 6 * u, 130); disc(x + 3 * u, y + 3.5f * u, 1.8f * u, 255)
+                }
                 box(mid - 23 * u, f - 17 * u, mid + 23 * u, f - 2 * u, 85, 4 * u)
                 for (i in -1..1) box(mid + (i * 14 - 6.5f) * u, f - 15 * u, mid + (i * 14 + 6.5f) * u, f - 6 * u, 120, 3 * u)
                 box(mid - 22 * u, f - 6 * u, mid + 22 * u, f + u, 170, 2 * u)
@@ -96,7 +126,7 @@ class Figment(private val cols: Int) {
                 for (i in 0 until 9) line(5 * u, f - 6 * u, 5 * u + (i - 4) * 1.6f * u + sin(t * .5f + i) * u, f - (12 + seed[i] * 9) * u, 150, 1.3f * u)
             }
             Scene.BEDROOM -> {
-                floor(); window(40 * u, f - 48 * u)
+                floor(); window(40 * u, f - 48 * u); clock(22 * u, f - 38 * u, u)
                 box(5 * u, f - 22 * u, 11 * u, f + 2 * u, 190, 2 * u)
                 box(10 * u, f - 7 * u, 56 * u, f, 110, 2 * u)
                 box(12 * u, f - 13 * u, 24 * u, f - 7 * u, 230, 3 * u)
@@ -122,13 +152,18 @@ class Figment(private val cols: Int) {
                 }
             }
             Scene.CLOUDS -> {
-                disc(48 * u, f - 45 * u, 9 * u, 35); disc(48 * u, f - 45 * u, 5 * u, 235)
+                sky(6 * u, w - 6 * u, f - 20 * u, 32 * u, 5 * u)
                 val grow = .35f + .65f * (.5f - .5f * cos(t * .05f))
                 for (i in 0 until 5) cloud(((seed[i + 30] * w + t * (.8f + i * .35f) * u) % (w + 30 * u)) - 15 * u, f - (52 - i * 9) * u, (3 + i) * u, 60 + i * 35, grow)
                 hill(f + 2 * u, 3 * u, 2f, 60, w, h); hill(f + 9 * u, 4 * u, 4f, 95, w, h)
             }
             Scene.MEADOW -> {
-                disc(14 * u, f - 40 * u, 6 * u, 220)
+                sky(6 * u, w - 6 * u, f - 22 * u, 28 * u, 5 * u)
+                // what was just sent is still in the air
+                if (delivered) for (i in 0 until 3) {
+                    val x = ((t * 6 + i * 23) % 84 - 10) * u; val y = f - (30 + i * 7) * u + sin(t + i) * 2 * u
+                    line(x, y, x - 7 * u, y - 3 * u, 255); line(x, y, x - 6 * u, y + 2 * u, 255); line(x - 7 * u, y - 3 * u, x - 6 * u, y + 2 * u, 200)
+                }
                 for (i in 0 until 3) cloud(((i * 27 + t) % 90 - 12) * u, f - (44 + i * 4) * u, 3.5f * u, 75, 1f)
                 hill(f - 14 * u, 5 * u, .5f, 35, w, h); hill(f - 5 * u, 4 * u, 3f, 60, w, h); hill(f + 3 * u, 2 * u, 5f, 45, w, h)
                 for (i in 0 until 170) {
@@ -145,7 +180,7 @@ class Figment(private val cols: Int) {
             }
             Scene.PADDY -> {
                 val sky = f - 16 * u
-                disc(mid, sky - 7 * u, 9 * u, 45); disc(mid, sky - 7 * u, 6 * u, 210)
+                sky(6 * u, w - 6 * u, sky - 2 * u, 26 * u, 5 * u)
                 hill(sky, 2 * u, 2.4f, 70, w, h); box(0f, sky + 2 * u, w, h, 18, 0f)
                 // furrows run to one vanishing point, seedlings grow toward the viewer
                 for (row in 0 until 11) {
@@ -185,45 +220,69 @@ class Figment(private val cols: Int) {
         }
     }
 
-    fun draw(out: Canvas, width: Float, height: Float, anchor: Offset, r: Float, color: Int) {
+    /** [presence] 0..1: characters arrive and leave one by one, scrambling as they go. */
+    fun draw(out: Canvas, width: Float, height: Float, anchor: Offset, r: Float, color: Int, presence: Float) {
         choose()
-        val cell = width / cols
-        val rows = (height / cell).toInt() + 1
+        val cw = width / cols
+        val ch = cw * ASPECT
+        val rows = (height / ch).toInt() + 1
         if (bmp?.height != rows) {
             bmp = Bitmap.createBitmap(cols, rows, Bitmap.Config.ARGB_8888).also { art = Canvas(it) }
             px = IntArray(cols * rows)
-            bins = Array(LEVELS) { FloatArray(cols * rows * 2) }
+            lines = Array(LEVELS) { CharArray(cols) }
+            type.textSize = ch
+            type.textScaleX = 1f
+            type.textScaleX = cw / type.measureText("M")
         }
         val map = bmp ?: return
         map.eraseColor(Color.BLACK)
-        paint(cols.toFloat(), rows.toFloat(), (anchor.y + r * .95f) / cell, (tick - born) / 1000f)
+        art.save(); art.scale(1f, 1f / ASPECT)
+        paint(cols.toFloat(), rows * ASPECT, (anchor.y + r * .95f) / cw, (tick - born) / 1000f)
+        art.restore()
         map.getPixels(px, 0, cols, 0, 0, cols, rows)
 
         val left = 480_000L - System.currentTimeMillis() % 480_000L
         val fade = min((tick - born) / 3000f, left / 3000f).coerceIn(0f, 1f)
-        val clear = r / cell * 1.5f
-        used.fill(0)
+        val clear = r * 1.5f
+        fun at(x: Int, y: Int) = px[y.coerceIn(0, rows - 1) * cols + x.coerceIn(0, cols - 1)] and 255
+        type.color = color
         for (y in 0 until rows) {
-            val cy = (y + .5f) * cell
-            // quiet at the status bar and the caption
+            val cy = (y + .5f) * ch
             val edge = min(y / (rows * .14f), (rows - y) / (rows * .16f)).coerceIn(0f, 1f)
+            for (line in lines) line.fill(' ')
             for (x in 0 until cols) {
-                val cx = (x + .5f) * cell
-                val near = (hypot((cx - anchor.x) / cell, (cy - anchor.y) / cell) / clear).coerceIn(.3f, 1f)
-                val v = (px[y * cols + x] and 255) / 255f * fade * edge * near
-                val l = (v * (LEVELS - 1) + .5f).toInt()
-                bins[l][used[l]++] = cx
-                bins[l][used[l]++] = cy
+                val i = y * cols + x
+                // each cell has its own moment to appear
+                val gate = seed[(i * 31) % seed.size] * .85f
+                if (presence <= gate) continue
+                val raw = at(x, y)
+                val gx = at(x + 1, y) - at(x - 1, y)
+                val gy = at(x, y + 1) - at(x, y - 1)
+                val near = (hypot((x + .5f) * cw - anchor.x, cy - anchor.y) / clear).coerceIn(.3f, 1f)
+                val v = raw / 255f * fade * edge * near
+                var c = when {
+                    raw < 14 -> if (i % 7 == 0) '.' else ' '
+                    abs(gx) + abs(gy) > 70 -> when {
+                        abs(gx) > abs(gy) * 2 -> '|'
+                        abs(gy) > abs(gx) * 2 -> if (gy > 0) '_' else '-'
+                        gx * gy > 0 -> '/'
+                        else -> '\\'
+                    }
+                    else -> RAMP[(raw * (RAMP.length - 1)) / 255]
+                }
+                if (presence < gate + .15f && c != ' ') c = RAMP[((tick / 40 + i) % RAMP.length).toInt()]
+                lines[(v * (LEVELS - 1) + .5f).toInt()][x] = c
             }
-        }
-        for (l in 0 until LEVELS) {
-            val v = l / (LEVELS - 1f)
-            dot.color = color
-            dot.alpha = (28 + 227 * v).toInt()
-            dot.strokeWidth = cell * (.14f + .72f * v)
-            out.drawPoints(bins[l], 0, used[l], dot)
+            for (l in 0 until LEVELS) {
+                type.alpha = 38 + 217 * l / (LEVELS - 1)
+                out.drawText(lines[l], 0, cols, 0f, (y + .8f) * ch, type)
+            }
         }
     }
 
-    private companion object { const val LEVELS = 10 }
+    private companion object {
+        const val LEVELS = 6
+        const val ASPECT = 1.7f
+        const val RAMP = ".:-=+*o#%@"
+    }
 }

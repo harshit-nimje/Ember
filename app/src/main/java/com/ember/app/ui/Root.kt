@@ -335,12 +335,14 @@ fun Root(vm: TapViewModel) {
 
     val figment = remember {
         val am = ctx.getSystemService(android.app.ActivityManager::class.java)
-        Figment(if (am.isLowRamDevice || am.memoryClass <= 192) 48 else 72)
+        Figment(if (am.isLowRamDevice || am.memoryClass <= 192) 48 else 64)
     }
     val scenery = Settings.scenery && phase is Phase.Neutral && side == 0f
-    LaunchedEffect(scenery, figment) {
-        // Every frame, and only while it can be seen.
-        if (scenery) while (true) withFrameMillis { figment.tick = it }
+    // Leaving home dissolves it letter by letter; coming back writes it in again.
+    val presence by animateFloatAsState(if (scenery) 1f else 0f, tween(if (scenery) 600 else 320), label = "ascii")
+    val showing = Settings.scenery && (scenery || presence > 0f)
+    LaunchedEffect(showing, figment) {
+        if (showing) while (true) withFrameMillis { figment.tick = it }
     }
     LaunchedEffect(sad != null, phase is Phase.Done) { figment.feel(sad != null, phase is Phase.Done) }
 
@@ -365,9 +367,9 @@ fun Root(vm: TapViewModel) {
                     )
                 )
 
-                if (scenery && figment.tick > 0L) {
+                if (showing && figment.tick > 0L) {
                     val dots = lerp(p.ink, glow, .5f).toArgb()
-                    figment.draw(drawContext.canvas.nativeCanvas, size.width, size.height, home, size.width * .19f, dots)
+                    figment.draw(drawContext.canvas.nativeCanvas, size.width, size.height, Offset(size.width * .5f, home.y), size.width * .19f, dots, presence)
                 }
 
                 val b = breath.value
