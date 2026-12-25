@@ -335,7 +335,7 @@ fun Root(vm: TapViewModel) {
 
     val figment = remember {
         val am = ctx.getSystemService(android.app.ActivityManager::class.java)
-        Figment(if (am.isLowRamDevice || am.memoryClass <= 192) 48 else 64)
+        Figment(if (am.isLowRamDevice || am.memoryClass <= 192) 52 else 80)
     }
     val scenery = Settings.scenery && phase is Phase.Neutral && side == 0f
     // Leaving home dissolves it letter by letter; coming back writes it in again.
@@ -368,8 +368,9 @@ fun Root(vm: TapViewModel) {
                 )
 
                 if (showing && figment.tick > 0L) {
-                    val dots = lerp(p.ink, glow, .5f).toArgb()
-                    figment.draw(drawContext.canvas.nativeCanvas, size.width, size.height, Offset(size.width * .5f, home.y), size.width * .19f, dots, presence)
+                    val dots = lerp(p.ink, p.accent, .6f).toArgb()
+                    val hot = lerp(p.ink, glow, .7f).toArgb()
+                    figment.draw(drawContext.canvas.nativeCanvas, size.width, size.height, Offset(size.width * .5f, home.y), size.width * .19f, dots, hot, presence)
                 }
 
                 val b = breath.value
