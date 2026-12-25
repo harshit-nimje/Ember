@@ -266,8 +266,10 @@ mod wire {
         put_blob(&mut w, k.verifying_key().to_public_key_der().unwrap().as_bytes()).unwrap();
         put_blob(&mut w, sig.to_der().as_bytes()).unwrap();
         s.write_all(&w).unwrap();
-        if arr::<1>(&mut s).unwrap()[0] == 0 { return false }
+        let accepted = arr::<1>(&mut s).unwrap()[0] != 0;
+        // Lan.kt reads the receiver identity even when the transfer is declined.
         utf(&mut s).unwrap(); int(&mut s).unwrap();
+        if !accepted { return false }
         let mut f = Vec::new();
         put_utf(&mut f, "../नोट.txt").unwrap();
         f.extend((body.len() as i64).to_be_bytes());
