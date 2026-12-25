@@ -177,6 +177,10 @@ internal fun SettingsSheet(open: Float, onClose: () -> Unit, vm: TapViewModel) {
                     Settings.updateTheme(Settings.theme + 1)
                     Feel.dial(view)
                 }
+                Item("spatial scenery", onOff(Settings.scenery), onStep = { Settings.updateScenery(!Settings.scenery) }) {
+                    Settings.updateScenery(!Settings.scenery)
+                    Feel.select(view, Settings.scenery)
+                }
             }
 
             Group(2, open) {
