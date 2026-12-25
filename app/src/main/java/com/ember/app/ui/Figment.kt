@@ -7,8 +7,8 @@ import kotlin.math.*
 import kotlin.random.Random
 
 /**
- * Ember's world in ASCII: a scene painted in greys on a tiny bitmap, one pixel per character. Edges become
- * strokes, fills become a density ramp.
+ * Ember's projection: a scene painted in greys on a tiny bitmap, one pixel per dot, then shown as a fixed
+ * lattice. Position never changes; size, strength and tint carry the art and the depth.
  */
 class Figment(private val cols: Int) {
     private enum class Scene { LOUNGE, BEDROOM, RAIN, CLOUDS, MEADOW, PADDY, SNOW }
@@ -22,10 +22,11 @@ class Figment(private val cols: Int) {
     private var bmp: Bitmap? = null
     private var art = Canvas()
     private var px = IntArray(0)
-    private var lines = emptyArray<CharArray>()
+    private var bins = emptyArray<FloatArray>()
+    private val used = IntArray(LEVELS)
     private var delivered = false
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val type = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE }
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val path = Path()
     private val seed = Random(7).let { r -> FloatArray(1024) { r.nextFloat() } }
 
@@ -220,69 +221,62 @@ class Figment(private val cols: Int) {
         }
     }
 
-    /** [presence] 0..1: characters arrive and leave one by one, scrambling as they go. */
-    fun draw(out: Canvas, width: Float, height: Float, anchor: Offset, r: Float, color: Int, presence: Float) {
+    /** [presence] 0..1: dots arrive and leave one by one, flaring as they go. */
+    fun draw(out: Canvas, width: Float, height: Float, anchor: Offset, r: Float, color: Int, hot: Int, presence: Float) {
         choose()
-        val cw = width / cols
-        val ch = cw * ASPECT
-        val rows = (height / ch).toInt() + 1
+        val cell = width / cols
+        val rows = (height / cell).toInt() + 1
         if (bmp?.height != rows) {
             bmp = Bitmap.createBitmap(cols, rows, Bitmap.Config.ARGB_8888).also { art = Canvas(it) }
             px = IntArray(cols * rows)
-            lines = Array(LEVELS) { CharArray(cols) }
-            type.textSize = ch
-            type.textScaleX = 1f
-            type.textScaleX = cw / type.measureText("M")
+            bins = Array(LEVELS) { FloatArray(cols * rows * 2) }
         }
         val map = bmp ?: return
         map.eraseColor(Color.BLACK)
-        art.save(); art.scale(1f, 1f / ASPECT)
-        paint(cols.toFloat(), rows * ASPECT, (anchor.y + r * .95f) / cw, (tick - born) / 1000f)
-        art.restore()
+        paint(cols.toFloat(), rows.toFloat(), (anchor.y + r * .95f) / cell, (tick - born) / 1000f)
         map.getPixels(px, 0, cols, 0, 0, cols, rows)
 
         val left = 480_000L - System.currentTimeMillis() % 480_000L
         val fade = min((tick - born) / 3000f, left / 3000f).coerceIn(0f, 1f)
         val clear = r * 1.5f
         fun at(x: Int, y: Int) = px[y.coerceIn(0, rows - 1) * cols + x.coerceIn(0, cols - 1)] and 255
-        type.color = color
+        used.fill(0)
         for (y in 0 until rows) {
-            val cy = (y + .5f) * ch
+            val cy = (y + .5f) * cell
             val edge = min(y / (rows * .14f), (rows - y) / (rows * .16f)).coerceIn(0f, 1f)
-            for (line in lines) line.fill(' ')
             for (x in 0 until cols) {
                 val i = y * cols + x
-                // each cell has its own moment to appear
                 val gate = seed[(i * 31) % seed.size] * .85f
                 if (presence <= gate) continue
-                val raw = at(x, y)
-                val gx = at(x + 1, y) - at(x - 1, y)
-                val gy = at(x, y + 1) - at(x, y - 1)
-                val near = (hypot((x + .5f) * cw - anchor.x, cy - anchor.y) / clear).coerceIn(.3f, 1f)
-                val v = raw / 255f * fade * edge * near
-                var c = when {
-                    raw < 14 -> if (i % 7 == 0) '.' else ' '
-                    abs(gx) + abs(gy) > 70 -> when {
-                        abs(gx) > abs(gy) * 2 -> '|'
-                        abs(gy) > abs(gx) * 2 -> if (gy > 0) '_' else '-'
-                        gx * gy > 0 -> '/'
-                        else -> '\\'
-                    }
-                    else -> RAMP[(raw * (RAMP.length - 1)) / 255]
-                }
-                if (presence < gate + .15f && c != ' ') c = RAMP[((tick / 40 + i) % RAMP.length).toInt()]
-                lines[(v * (LEVELS - 1) + .5f).toInt()][x] = c
+                val cx = (x + .5f) * cell
+                val near = (hypot(cx - anchor.x, cy - anchor.y) / clear).coerceIn(.3f, 1f)
+                // outlines get a lift, mid tones get pushed down: crisper shapes, deeper space
+                val rim = (abs(at(x + 1, y) - at(x - 1, y)) + abs(at(x, y + 1) - at(x, y - 1))) / 510f
+                val raw = at(x, y) / 255f
+                var v = ((raw * sqrt(raw) * .85f + raw * .15f + rim * raw * .5f) * fade * near).coerceIn(0f, 1f) * edge
+                if (presence < gate + .15f) v = max(v, .7f * edge)
+                val l = (v * (LEVELS - 1) + .5f).toInt()
+                bins[l][used[l]++] = cx
+                bins[l][used[l]++] = cy
             }
-            for (l in 0 until LEVELS) {
-                type.alpha = 38 + 217 * l / (LEVELS - 1)
-                out.drawText(lines[l], 0, cols, 0f, (y + .8f) * ch, type)
+        }
+        for (l in 0 until LEVELS) {
+            val v = l / (LEVELS - 1f)
+            // far is cool and faint, near is warm and large
+            val tint = androidx.core.graphics.ColorUtils.blendARGB(color, hot, v)
+            dot.color = tint
+            if (v > .55f) {
+                // soft halo under the brightest dots
+                dot.alpha = (38 * v).toInt()
+                dot.strokeWidth = cell * (.6f + 1.2f * v)
+                out.drawPoints(bins[l], 0, used[l], dot)
+                dot.color = tint
             }
+            dot.alpha = (if (l == 0) 30 else (50 + 205 * v).toInt())
+            dot.strokeWidth = cell * (.13f + .73f * v)
+            out.drawPoints(bins[l], 0, used[l], dot)
         }
     }
 
-    private companion object {
-        const val LEVELS = 6
-        const val ASPECT = 1.7f
-        const val RAMP = ".:-=+*o#%@"
-    }
+    private companion object { const val LEVELS = 14 }
 }
