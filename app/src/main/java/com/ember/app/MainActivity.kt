@@ -7,7 +7,9 @@ import android.net.Uri
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,6 +28,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private val vm: TapViewModel by viewModels()
+    @Volatile private var lastTag = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +57,18 @@ class MainActivity : ComponentActivity() {
                 } finally {
                     prefer(false)
                     readerOff()
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    vm.phase.map {
+                        it is Phase.Receive || (it is Phase.Linking && !it.sending) || (it is Phase.Moving && !it.sending)
+                    }.distinctUntilChanged().collect { listenOnly(it) }
+                } finally {
+                    listenOnly(false)
                 }
             }
         }
@@ -166,6 +181,10 @@ class MainActivity : ComponentActivity() {
      */
     private fun onTag(tag: Tag) {
         val iso = IsoDep.get(tag) ?: return
+        // A wobbling field rediscovers the same phone over and over; one touch is one attempt.
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastTag < TAG_COOLDOWN_MS) return
+        lastTag = now
         var reply: ByteArray? = null
         for (attempt in 0 until 4) {
             reply = try {
@@ -182,7 +201,18 @@ class MainActivity : ComponentActivity() {
         runOnUiThread { vm.tapped(reply) }
     }
 
+    /** Android 15+: a receiving phone only listens, so two phones don't both poll and fight over the tap. */
+    private fun listenOnly(on: Boolean) {
+        if (Build.VERSION.SDK_INT < 35) return
+        val nfc = NfcAdapter.getDefaultAdapter(this) ?: return
+        runCatching {
+            if (on) nfc.setDiscoveryTechnology(this, NfcAdapter.FLAG_READER_DISABLE, NfcAdapter.FLAG_LISTEN_KEEP)
+            else nfc.resetDiscoveryTechnology(this)
+        }
+    }
+
     private companion object {
+        const val TAG_COOLDOWN_MS = 3_000L
         /** The action the gear beside the Quick Settings tile arrives with. */
         const val TILE_PREFERENCES = "android.service.quicksettings.action.QS_TILE_PREFERENCES"
     }
