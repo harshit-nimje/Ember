@@ -163,6 +163,18 @@ class TapViewModel(app: Application) : AndroidViewModel(app), Courier.Out, Lan.W
     init {
         recall()
         speeds = Tray.readSpeeds(prefs.getString("traySpeeds", null))
+        // Foreground service from the first moment of a link: started any later, the app may already be in
+        // the background, where Android refuses it.
+        viewModelScope.launch {
+            _phase.collect {
+                if (it is Phase.Linking) {
+                    Live.show(Notice("ember", "linking", 0, true, colour))
+                    Live.begin(getApplication())
+                } else if (it !is Phase.Moving) {
+                    Live.end()
+                }
+            }
+        }
         lookForNewer()
         // The receiving phone learns of a touch from the NFC service, which lives outside any screen.
         viewModelScope.launch {
