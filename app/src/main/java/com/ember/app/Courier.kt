@@ -403,8 +403,8 @@ class Courier(context: Context, private val out: Out) {
         log("peerOk startSending wide=$wide")
         began = true
         sendIndex = 0
-        if (!Road.direct(wide, Build.VERSION.SDK_INT, files.sumOf { it.meta.size }, directFailed)) {
-            road = if (wide) "nearby wi-fi" else "nearby, slow link"
+        if (wide) {
+            road = "nearby wi-fi"
             sendNext(to)
             return
         }
