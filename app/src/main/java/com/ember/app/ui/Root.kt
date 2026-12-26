@@ -309,7 +309,7 @@ fun Root(vm: TapViewModel) {
         val was = prev
         prev = phase
         when (phase) {
-            is Phase.Linking -> { Feel.touched(view); pulse++ }
+            is Phase.Linking -> if (was !is Phase.Linking) { Feel.touched(view); pulse++ }
             is Phase.Moving -> if (was !is Phase.Moving) Feel.linked(view)
             is Phase.Done -> { Feel.done(view); pulse++ }
             is Phase.Lost -> Feel.lost(view)
